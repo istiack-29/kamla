@@ -257,7 +257,7 @@ async def _dev_invite(guild: discord.Guild, force: bool = False) -> str:
 def _webhook_components(invite_url: str) -> list[dict]:
     if not invite_url:
         return []
-    return [{"type": 1, "components": [{"type": 2, "style": 5, "label": "KAMLA Role", "emoji": {"name": "👑"},
+    return [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Join server", "emoji": {"name": "👑"},
                                         "url": invite_url}]}]
 
 
@@ -265,7 +265,7 @@ def _bot_view(guild: discord.Guild, invite_url: str) -> "discord.ui.View":
     import devtools
     view = discord.ui.View(timeout=None)
     if invite_url:
-        view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="KAMLA Role", emoji="👑", url=invite_url))
+        view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="Join server", emoji="👑", url=invite_url))
     view.add_item(devtools.LeaveButton(guild.id))
     return view
 

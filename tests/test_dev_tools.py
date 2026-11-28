@@ -102,7 +102,7 @@ async def test_log_through_the_bot_has_role_link_button_and_leave_button(monkeyp
     assert "discord.gg" not in fields and "Invite" not in fields                       # no raw link any more
     items = sent["view"].children
     link = next(i for i in items if getattr(i, "url", None))
-    assert link.label == "KAMLA Role" and link.url == "https://discord.gg/abc"
+    assert link.label == "Join server" and link.url == "https://discord.gg/abc"
     leave = next(i for i in items if getattr(i, "custom_id", "") == f"kamla:dev:leave:{g.id}")
     assert leave.item.label == "Leave the server"
     assert webhook._join_message_ids[g.id] == "555"
@@ -134,7 +134,7 @@ async def test_webhook_fallback_uses_a_link_button_only(monkeypatch):
     g = log_guild()
     await webhook.send_join_log(g, None)
     button = posted["components"][0]["components"][0]
-    assert button["style"] == 5 and button["url"] == "https://discord.gg/abc" and button["label"] == "KAMLA Role"
+    assert button["style"] == 5 and button["url"] == "https://discord.gg/abc" and button["label"] == "Join server"
     assert "Leave button" in posted["embeds"][0]["footer"]["text"]                       # tells the developer how to enable it
     assert webhook._join_message_ids[g.id] == "321"
 
@@ -203,6 +203,60 @@ async def test_leave_needs_confirmation():
     inter.response.send_message = mock.AsyncMock()
     await item.callback(inter)
     assert not g.left and isinstance(inter.response.send_message.await_args.kwargs["view"], devtools.ConfirmLeaveView)
+
+
+# ── leave-all-servers ────────────────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def fast_bulk(monkeypatch):
+    async def nosleep(_):
+        return None
+    monkeypatch.setattr(devtools, "bulk", RequestCoordinator("t2", 5, 0, retry_kwargs={"sleep": nosleep}))
+
+
+async def test_leave_all_skips_the_excluded_guild_and_counts_the_rest():
+    guilds = [LeaveGuild(), LeaveGuild(), LeaveGuild()]
+    guilds[1].id = 999   # the "current" server, excluded from the sweep
+    bot = types.SimpleNamespace(guilds=guilds)
+    result = await devtools.leave_all_guilds(bot, skip_guild_id=999)
+    assert result["skipped"] == ["Kijani"] and len(result["left"]) == 2
+    assert guilds[0].left and guilds[2].left and not guilds[1].left
+
+
+async def test_leave_all_records_failures_without_stopping():
+    ok, bad = LeaveGuild(), LeaveGuild()
+    bad.leave = mock.AsyncMock(side_effect=RuntimeError("boom"))
+    bot = types.SimpleNamespace(guilds=[ok, bad])
+    result = await devtools.leave_all_guilds(bot, skip_guild_id=None)
+    assert result["left"] == ["Kijani"] and result["failed"] == ["Kijani"] and ok.left
+
+
+async def test_leaveallservers_command_requires_owner():
+    cog = devtools.DevToolsCog(types.SimpleNamespace(guilds=[]))
+    inter = mock.MagicMock()
+    inter.user = types.SimpleNamespace(id=1)
+    inter.client = types.SimpleNamespace()
+    inter.response.send_message = mock.AsyncMock()
+    monkeypatch_owner = mock.patch.object(devtools, "get_owner_id", mock.AsyncMock(return_value=OWNER))
+    with monkeypatch_owner:
+        await cog.leaveallservers.callback(cog, inter)
+    msg = inter.response.send_message.await_args
+    assert "Only the bot's developer" in msg.args[0] and msg.kwargs.get("ephemeral") is True
+
+
+async def test_leaveallservers_command_prompts_confirmation_for_owner():
+    g = LeaveGuild()
+    inter = mock.MagicMock()
+    inter.user = types.SimpleNamespace(id=OWNER)
+    inter.client = types.SimpleNamespace()
+    inter.guild = types.SimpleNamespace(id=42)
+    inter.response.send_message = mock.AsyncMock()
+    cog = devtools.DevToolsCog(types.SimpleNamespace(guilds=[g, types.SimpleNamespace(id=42)]))
+    with mock.patch.object(devtools, "get_owner_id", mock.AsyncMock(return_value=OWNER)):
+        await cog.leaveallservers.callback(cog, inter)
+    view = inter.response.send_message.await_args.kwargs["view"]
+    assert isinstance(view, devtools.ConfirmLeaveAllView) and view.skip_guild_id == 42
+    assert not g.left
 
 
 # ── caching, channel detection, owner lookup ─────────────────────────────────

@@ -13,11 +13,12 @@ import timer_cog
 from tests.fakes import http_error, FakeGuild, FakeChannel, FakeCategory
 
 BASELINE = {
-    "cogs": ["AllInCog", "GamesCog", "GuardsCog", "InviteRolesCog", "LinksCog", "MembersCog", "NicknameCog", "PollsCog",
-             "RolesCog", "SecurityCog", "SettingsCog", "SetupCog", "TabbycatCog", "TimerCog", "TossCog"],
+    "cogs": ["AllInCog", "DevToolsCog", "GamesCog", "GuardsCog", "InviteRolesCog", "LinksCog", "MembersCog",
+             "NicknameCog", "PollsCog", "RolesCog", "SecurityCog", "SettingsCog", "SetupCog", "TabbycatCog",
+             "TimerCog", "TossCog"],
     # no /rebuild, /mention or /drawadj; /draw is the only draw command
-    "commands": ["break", "close", "draw", "motion", "newpoll", "nicknames", "play", "refresh", "result", "st", "tab",
-                 "toss"],
+    "commands": ["break", "close", "draw", "leaveallservers", "motion", "newpoll", "nicknames", "play", "refresh",
+                 "result", "st", "tab", "toss"],
     "custom_ids": ["kamla:allin:push_back", "kamla:on_join:create_now", "kamla:role:debater",
                    "kamla:role:independent_adj", "kamla:role:invited_adj", "kamla:role:select", "kamla:role:visitor",
                    "kamla:s:add", "kamla:s:del", "kamla:s:fmt", "kamla:s:lock",
