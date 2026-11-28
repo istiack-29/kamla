@@ -205,58 +205,50 @@ async def test_leave_needs_confirmation():
     assert not g.left and isinstance(inter.response.send_message.await_args.kwargs["view"], devtools.ConfirmLeaveView)
 
 
-# ── leave-all-servers ────────────────────────────────────────────────────────
+# ── custom leave notice (per-server, via the confirmation view's buttons) ───
 
-@pytest.fixture(autouse=True)
-def fast_bulk(monkeypatch):
-    async def nosleep(_):
-        return None
-    monkeypatch.setattr(devtools, "bulk", RequestCoordinator("t2", 5, 0, retry_kwargs={"sleep": nosleep}))
-
-
-async def test_leave_all_skips_the_excluded_guild_and_counts_the_rest():
-    guilds = [LeaveGuild(), LeaveGuild(), LeaveGuild()]
-    guilds[1].id = 999   # the "current" server, excluded from the sweep
-    bot = types.SimpleNamespace(guilds=guilds)
-    result = await devtools.leave_all_guilds(bot, skip_guild_id=999)
-    assert result["skipped"] == ["Kijani"] and len(result["left"]) == 2
-    assert guilds[0].left and guilds[2].left and not guilds[1].left
-
-
-async def test_leave_all_records_failures_without_stopping():
-    ok, bad = LeaveGuild(), LeaveGuild()
-    bad.leave = mock.AsyncMock(side_effect=RuntimeError("boom"))
-    bot = types.SimpleNamespace(guilds=[ok, bad])
-    result = await devtools.leave_all_guilds(bot, skip_guild_id=None)
-    assert result["left"] == ["Kijani"] and result["failed"] == ["Kijani"] and ok.left
-
-
-async def test_leaveallservers_command_requires_owner():
-    cog = devtools.DevToolsCog(types.SimpleNamespace(guilds=[]))
-    inter = mock.MagicMock()
-    inter.user = types.SimpleNamespace(id=1)
-    inter.client = types.SimpleNamespace()
-    inter.response.send_message = mock.AsyncMock()
-    monkeypatch_owner = mock.patch.object(devtools, "get_owner_id", mock.AsyncMock(return_value=OWNER))
-    with monkeypatch_owner:
-        await cog.leaveallservers.callback(cog, inter)
-    msg = inter.response.send_message.await_args
-    assert "Only the bot's developer" in msg.args[0] and msg.kwargs.get("ephemeral") is True
-
-
-async def test_leaveallservers_command_prompts_confirmation_for_owner():
+async def test_confirm_view_default_button_leaves_with_the_standard_notice():
     g = LeaveGuild()
+    view = devtools.ConfirmLeaveView(g)
     inter = mock.MagicMock()
-    inter.user = types.SimpleNamespace(id=OWNER)
-    inter.client = types.SimpleNamespace()
-    inter.guild = types.SimpleNamespace(id=42)
-    inter.response.send_message = mock.AsyncMock()
-    cog = devtools.DevToolsCog(types.SimpleNamespace(guilds=[g, types.SimpleNamespace(id=42)]))
-    with mock.patch.object(devtools, "get_owner_id", mock.AsyncMock(return_value=OWNER)):
-        await cog.leaveallservers.callback(cog, inter)
-    view = inter.response.send_message.await_args.kwargs["view"]
-    assert isinstance(view, devtools.ConfirmLeaveAllView) and view.skip_guild_id == 42
+    inter.response.edit_message = mock.AsyncMock()
+    inter.followup.send = mock.AsyncMock()
+    await view.confirm.callback(inter)
+    assert g.left and g.sent[0][1] == devtools.LEAVE_NOTICE
+
+
+async def test_confirm_view_custom_button_opens_the_modal():
+    g = LeaveGuild()
+    view = devtools.ConfirmLeaveView(g)
+    inter = mock.MagicMock()
+    inter.response.send_modal = mock.AsyncMock()
+    await view.custom.callback(inter)
     assert not g.left
+    modal = inter.response.send_modal.await_args.args[0]
+    assert isinstance(modal, devtools.LeaveNoticeModal) and modal.notice.default == devtools.LEAVE_NOTICE
+
+
+async def test_leave_notice_modal_posts_the_typed_message_then_leaves():
+    g = LeaveGuild()
+    modal = devtools.LeaveNoticeModal(g)
+    modal.notice._value = "See you at the next tournament!"
+    inter = mock.MagicMock()
+    inter.response.defer = mock.AsyncMock()
+    inter.followup.send = mock.AsyncMock()
+    await modal.on_submit(inter)
+    assert g.left and g.sent[0][1] == "See you at the next tournament!"
+    inter.followup.send.assert_awaited_once()
+
+
+async def test_leave_notice_modal_blank_message_leaves_silently():
+    g = LeaveGuild()
+    modal = devtools.LeaveNoticeModal(g)
+    modal.notice._value = "   "   # cleared/whitespace-only -> no notice posted
+    inter = mock.MagicMock()
+    inter.response.defer = mock.AsyncMock()
+    inter.followup.send = mock.AsyncMock()
+    await modal.on_submit(inter)
+    assert g.left and g.sent == []
 
 
 # ── caching, channel detection, owner lookup ─────────────────────────────────

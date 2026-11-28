@@ -39,7 +39,6 @@ COGS = [
     "guards",
     "security_cog",
     "tabbycat_cog",
-    "devtools",
 ]
 
 

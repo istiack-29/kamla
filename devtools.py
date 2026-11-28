@@ -18,10 +18,8 @@ import re
 from typing import Optional
 
 import discord
-from discord import app_commands
-from discord.ext import commands
 
-from ratelimit import bulk, describe
+from ratelimit import describe
 
 log = logging.getLogger("kamla.dev")
 
@@ -63,14 +61,15 @@ def _notice_channel(guild: discord.Guild) -> Optional[discord.TextChannel]:
     return None
 
 
-async def leave_guild(guild: discord.Guild) -> bool:
-    """Announce, then leave. Returns True if KAMLA left."""
-    channel = _notice_channel(guild)
-    if channel is not None:
-        try:
-            await channel.send(LEAVE_NOTICE, allowed_mentions=discord.AllowedMentions(everyone=True))
-        except Exception as e:  # noqa: BLE001
-            log.warning("Could not post the leave notice in guild %s: %s", guild.id, describe(e))
+async def leave_guild_with_notice(guild: discord.Guild, notice_text: Optional[str]) -> bool:
+    """Post `notice_text` (skipped if falsy) then leave. Returns True if KAMLA left."""
+    if notice_text:
+        channel = _notice_channel(guild)
+        if channel is not None:
+            try:
+                await channel.send(notice_text, allowed_mentions=discord.AllowedMentions(everyone=True, roles=True))
+            except Exception as e:  # noqa: BLE001
+                log.warning("Could not post the leave notice in guild %s: %s", guild.id, describe(e))
     try:
         await guild.leave()
         log.info("Left guild %s on the developer's request.", guild.id)
@@ -80,17 +79,57 @@ async def leave_guild(guild: discord.Guild) -> bool:
         return False
 
 
+async def leave_guild(guild: discord.Guild) -> bool:
+    """Announce with the default notice, then leave. Returns True if KAMLA left."""
+    return await leave_guild_with_notice(guild, LEAVE_NOTICE)
+
+
+class LeaveNoticeModal(discord.ui.Modal, title="Leave notice"):
+    """Lets the developer write their own notice before KAMLA leaves (pre-filled with the default one;
+    clearing the field entirely leaves silently, with no message posted)."""
+
+    def __init__(self, guild: discord.Guild) -> None:
+        super().__init__(timeout=300)
+        self.guild = guild
+        self.notice = discord.ui.TextInput(
+            label="Message to post before leaving",
+            style=discord.TextStyle.paragraph,
+            default=LEAVE_NOTICE,
+            required=False,
+            max_length=1900,
+        )
+        self.add_item(self.notice)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        ok = await leave_guild_with_notice(self.guild, (self.notice.value or "").strip() or None)
+        await interaction.followup.send("✅ Done — KAMLA left the server." if ok else
+                                        "❌ Could not leave the server (see the logs).", ephemeral=True)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        log.error("Leave-notice modal failed for guild %s: %s", self.guild.id, describe(error))
+        try:
+            await interaction.followup.send("❌ Something went wrong. Please try again.", ephemeral=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class ConfirmLeaveView(discord.ui.View):
     def __init__(self, guild: discord.Guild) -> None:
         super().__init__(timeout=60)
         self.guild = guild
 
-    @discord.ui.button(label="Yes, leave now", style=discord.ButtonStyle.danger, emoji="🚪")
+    @discord.ui.button(label="Leave with default notice", style=discord.ButtonStyle.danger, emoji="🚪")
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(content=f"Leaving **{self.guild.name}**…", view=None)
         ok = await leave_guild(self.guild)
         await interaction.followup.send("✅ Done — KAMLA left the server." if ok else
                                         "❌ Could not leave the server (see the logs).", ephemeral=True)
+        self.stop()
+
+    @discord.ui.button(label="Custom notice…", style=discord.ButtonStyle.secondary, emoji="📝")
+    async def custom(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(LeaveNoticeModal(self.guild))
         self.stop()
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
@@ -124,93 +163,5 @@ class LeaveButton(discord.ui.DynamicItem[discord.ui.Button], template=r"kamla:de
             await interaction.response.send_message("KAMLA is no longer in that server.", ephemeral=True)
             return
         await interaction.response.send_message(
-            f"Leave **{guild.name}**? KAMLA will post an @everyone notice in the general chat first.",
+            f"Leave **{guild.name}**? Pick the default notice, or write your own first.",
             view=ConfirmLeaveView(guild), ephemeral=True)
-
-
-# ── Leave every server at once (developer-only) ──────────────────────────────
-
-async def leave_all_guilds(bot, *, skip_guild_id: Optional[int] = None, notice: bool = True) -> dict:
-    """Leave every guild the bot is in, one at a time (paced through `bulk` to stay rate-limit safe).
-
-    skip_guild_id is excluded (normally the server the command was run from, so the confirmation/summary
-    messages have somewhere to land). Returns {"left": [...], "failed": [...], "skipped": [...]} guild
-    names, for the caller to report."""
-    result = {"left": [], "failed": [], "skipped": []}
-    for guild in list(bot.guilds):
-        if guild.id == skip_guild_id:
-            result["skipped"].append(guild.name)
-            continue
-
-        async def _do(g=guild):
-            if notice:
-                channel = _notice_channel(g)
-                if channel is not None:
-                    try:
-                        await channel.send(LEAVE_NOTICE, allowed_mentions=discord.AllowedMentions(everyone=True))
-                    except Exception as e:  # noqa: BLE001
-                        log.warning("Could not post the leave notice in guild %s: %s", g.id, describe(e))
-            await g.leave()
-
-        try:
-            await bulk.run(_do, label="leave-all")
-            result["left"].append(guild.name)
-            log.info("Left guild %s (%s) as part of a leave-all.", guild.id, guild.name)
-        except Exception as e:  # noqa: BLE001
-            result["failed"].append(guild.name)
-            log.error("leave-all: could not leave guild %s (%s): %s", guild.id, guild.name, describe(e))
-    return result
-
-
-class ConfirmLeaveAllView(discord.ui.View):
-    def __init__(self, bot, skip_guild_id: Optional[int]) -> None:
-        super().__init__(timeout=60)
-        self.bot = bot
-        self.skip_guild_id = skip_guild_id
-
-    @discord.ui.button(label="Yes, leave every server", style=discord.ButtonStyle.danger, emoji="🚪")
-    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        count = len(self.bot.guilds) - (1 if self.skip_guild_id else 0)
-        await interaction.response.edit_message(content=f"Leaving {count} server(s)…", view=None)
-        result = await leave_all_guilds(self.bot, skip_guild_id=self.skip_guild_id)
-        summary = (f"✅ Left **{len(result['left'])}** server(s)."
-                   + (f" ⚠️ Failed to leave **{len(result['failed'])}**: {', '.join(result['failed'])}."
-                      if result["failed"] else "")
-                   + (f" (Skipped this server.)" if result["skipped"] else ""))
-        await interaction.followup.send(summary, ephemeral=True)
-        self.stop()
-
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.edit_message(content="Cancelled.", view=None)
-        self.stop()
-
-
-class DevToolsCog(commands.Cog):
-    """Owner-only slash commands for the bot's own operation (not server setup)."""
-
-    def __init__(self, bot: commands.Bot):
-        self.bot = bot
-
-    async def _owner_check(self, interaction: discord.Interaction) -> bool:
-        owner = await get_owner_id(interaction.client)
-        if owner is None or interaction.user.id != owner:
-            await interaction.response.send_message("⛔ Only the bot's developer can use this command.", ephemeral=True)
-            return False
-        return True
-
-    @app_commands.command(name="leaveallservers",
-                           description="[Developer only] Make KAMLA leave every server it's in.")
-    async def leaveallservers(self, interaction: discord.Interaction):
-        if not await self._owner_check(interaction):
-            return
-        skip_id = interaction.guild.id if interaction.guild else None
-        count = len(self.bot.guilds) - (1 if skip_id else 0)
-        await interaction.response.send_message(
-            f"Leave **{count}** server(s)? This cannot be undone"
-            + (" (this server is excluded)." if skip_id else "."),
-            view=ConfirmLeaveAllView(self.bot, skip_id), ephemeral=True)
-
-
-async def setup(bot: commands.Bot) -> None:
-    await bot.add_cog(DevToolsCog(bot))
