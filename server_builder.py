@@ -1009,7 +1009,7 @@ async def _post_how_to_use(guild: discord.Guild) -> None:
               "`.5m` is **5 minutes**.", inline=False)
     embed.add_field(name="🔴 All-In",
         value="Type `.allin` in a room's timer channel to pull everyone from the prep rooms back to the debate room. "
-              "Not available to Visitors, Independent Adjudicators and Debaters.",
+              "Not available to Visitors and Debaters.",
         inline=False)
     await _send(channel, embed=embed)
 

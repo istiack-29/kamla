@@ -186,8 +186,8 @@ def allin_state(monkeypatch):
 
 @pytest.mark.parametrize("roles,allowed", [
     (["ORG"], True), (["CAP"], True), (["TABBY"], True), (["EQUITY"], True), (["INVITED ADJUDICATOR"], True),
-    (["Some Custom Role"], True),
-    (["VISITOR"], False), (["INDEPENDENT ADJUDICATOR"], False), (["DEBATER"], False),
+    (["INDEPENDENT ADJUDICATOR"], True), (["Some Custom Role"], True),
+    (["VISITOR"], False), (["DEBATER"], False),
     (["ORG", "DEBATER"], False), (["Some Custom Role", "visitor"], False),
     ([], False),
 ])
@@ -215,7 +215,7 @@ async def test_dot_allin_also_works_in_a_legacy_poi_channel_and_any_category():
     assert all(m.move_to.await_count == 1 for m in members)
 
 
-@pytest.mark.parametrize("role", ["VISITOR", "INDEPENDENT ADJUDICATOR", "DEBATER"])
+@pytest.mark.parametrize("role", ["VISITOR", "DEBATER"])
 async def test_excluded_roles_cannot_trigger_allin(role):
     cat, members, _ = room_category()
     msg, chan = message(".allin", CH_TIMER, roles=[role], category=cat)

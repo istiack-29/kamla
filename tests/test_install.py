@@ -356,7 +356,7 @@ def test_the_documented_example_names_are_exactly_these():
     assert naming.CH_CONFIG == "⚙️︱kamla-config" and naming.CH_STATUS == "📊︱server-status"
     assert naming.CH_MEMBERS == "👥︱members-update" and naming.CH_LINKS == "🔗︱links"
     assert naming.CH_SETTINGS == "🛠️︱settings" and naming.CH_DEVELOPERS == "👨‍💻︱meet-our-developers"
-    assert naming.base_name(naming.CH_TIMER) == "timer" and naming.is_kind("⏱️︱Timer", "timer")
+    assert naming.base_name(naming.CH_TIMER) == "timer-poi" and naming.is_kind("⏱️︱Timer-Poi", "timer-poi")
 
 
 def test_timer_and_legacy_poi_channels_are_treated_as_the_same_channel():

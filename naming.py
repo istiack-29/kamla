@@ -31,11 +31,13 @@ def is_kind(name: str, kind: str) -> bool:
 
 
 def is_timer_or_poi(name: str) -> bool:
-    """Timer channels of any room category, plus the legacy poi channel that older servers may still have.
+    """The room's single ⏱️︱timer-poi channel — plus, for servers KAMLA hasn't renamed yet, the old
+    separate "timer" and "poi" names a legacy install may still have lying around.
 
-    The two are treated as exactly the same channel everywhere KAMLA looks at one: same optional-dot timer
-    parsing, same `.allin` handling, nothing watched or deleted beyond what the timer feature already does."""
-    return is_kind(name, "timer") or is_kind(name, "poi")
+    All of these are treated as exactly the same channel everywhere KAMLA looks at one: same optional-dot
+    timer parsing, same `.allin` handling, nothing watched or deleted beyond what the timer feature already
+    does."""
+    return is_kind(name, "timer-poi") or is_kind(name, "timer") or is_kind(name, "poi")
 
 
 def valid_discord_name(name: str) -> bool:
@@ -96,7 +98,7 @@ CH_JUDGE_BRIEF = chan("📜", "judge-briefing")
 CH_EQUITY_BRIEF = chan("🤝", "equity-briefing")
 
 # ── ROOM XX ─────────────────────────────────────────────────────────────────────────────────────────────
-CH_TIMER = chan("⏱️", "timer")
+CH_TIMER = chan("⏱️", "timer-poi")
 VC_DEBATE = chan("🎤", "DEBATE ROOM")
 VC_ADJ = chan("⚖️", "ADJUDICATION")
 ROOM_EMOJI = "🚪"
@@ -138,6 +140,7 @@ LEGACY_RENAMES = {
 }
 LEGACY_ROOM_CHILDREN = {
     "timer": CH_TIMER,
+    "poi": CH_TIMER,
     "DEBATE ROOM": VC_DEBATE,
     "ADJUDICATION": VC_ADJ,
     **{p: prep_name(p) for p in (*AP_PREP, *BP_PREP)},
