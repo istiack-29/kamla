@@ -409,7 +409,10 @@ async def test_security_category_and_channel_exist_after_install():
     await full_install(g)
     cat = discord.utils.get(g.categories, name=naming.CAT_SECURITY)
     assert cat is not None and [c.name for c in cat.text_channels] == [naming.CH_SECURITY]
-    assert cat.overwrites[g.default_role].send_messages is not True
+    # The trap channel is deliberately open: visible AND writable by everyone, unlike KAMLA's other public channels.
+    assert cat.overwrites[g.default_role].send_messages is True
+    ch = cat.text_channels[0]
+    assert ch.overwrites[g.default_role].send_messages is True
 
 
 # ── migration of older servers ──────────────────────────────────────────────────────────────────────────────

@@ -58,7 +58,7 @@ CH_LINKS = chan("🔗", "links")
 
 # ── security ─────────────────────────────────────────────────────────────────────────────────────────────
 CAT_SECURITY = chan("🛡️", "SECURITY")
-CH_SECURITY = chan("🚨", "security-alert")
+CH_SECURITY = chan("⛔", "do-not-use")
 
 # ── categories ──────────────────────────────────────────────────────────────────────────────────────────
 CAT_ORGCOM = chan("⚜️", "ORGCOM")
@@ -124,6 +124,7 @@ READ_ONLY_CHANNELS = frozenset({CH_MEMBERS, CH_CONFIG, CH_SETTINGS, CH_DEVELOPER
 
 # Pre-rename (legacy) names -> current names. Used by the migration that renames, never deletes, KAMLA's channels.
 LEGACY_RENAMES = {
+    "🚨︱security-alert": CH_SECURITY,
     "🔒︱kamla-config": CH_CONFIG,
     "⚙️︱settings": CH_SETTINGS,
     "👐🏻︱meet-the-developer": CH_DEVELOPERS,

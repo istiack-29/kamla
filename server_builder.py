@@ -606,6 +606,17 @@ def _build_public_overwrites(guild):
     }
 
 
+def _build_trap_overwrites(guild):
+    """The ⛔︱do-not-use trap channel: visible to AND writable by everyone — unlike the other public
+    channels, nothing here is locked, so anyone who posts (human or bot) triggers security_cog's response."""
+    return {
+        guild.default_role: discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, read_message_history=True,
+        ),
+        guild.me: _bot_ow(guild),
+    }
+
+
 def _build_play_overwrites(guild, roles):
     """PLAY category: every KAMLA role except VISITOR can view/use it."""
     ow = {
@@ -787,8 +798,9 @@ async def _build_server_inner(
     await _ensure_tree(guild, report, CAT_INFO, _build_all_role_overwrites(guild, roles, send=False),
                        [("text", n, info_send_ow) for n in INFO_CHANNELS])
 
-    # Security: visible to everybody, writable by nobody (see security_cog for what it watches).
-    _, security = await _ensure_tree(guild, report, CAT_SECURITY, pub_ow, [("text", CH_SECURITY, pub_ow)])
+    # Trap channel: visible to AND writable by everybody — see security_cog for what happens to anyone who posts.
+    trap_ow = _build_trap_overwrites(guild)
+    _, security = await _ensure_tree(guild, report, CAT_SECURITY, trap_ow, [("text", CH_SECURITY, trap_ow)])
 
     settings = orgcom.get(CH_SETTINGS)
     previous = config_manager.get_cached(guild.id) or {}
@@ -1423,7 +1435,7 @@ def _category_overwrites(guild: discord.Guild, roles: dict, cat_name: str) -> di
     elif cat_name == CAT_INFO:
         return _build_all_role_overwrites(guild, roles, send=False)
     elif cat_name == CAT_SECURITY:
-        return _build_public_overwrites(guild)
+        return _build_trap_overwrites(guild)
     return {}
 
 
@@ -1474,7 +1486,7 @@ def _channel_overwrites(guild: discord.Guild, roles: dict, cat_name: str, ch_nam
     elif cat_name == CAT_INFO:
         return _build_announce_overwrites(guild, roles)
     elif cat_name == CAT_SECURITY:
-        return _build_public_overwrites(guild)
+        return _build_trap_overwrites(guild)
     return {}
 
 

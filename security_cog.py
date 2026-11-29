@@ -1,16 +1,16 @@
-"""security_cog.py — malicious-bot prevention for the 🚨︱security-alert channel.
+"""security_cog.py — the ⛔︱do-not-use trap channel.
 
 What it does (and the panel says exactly this):
-  * The channel is visible to everyone and writable by nobody. A message that still appears there can only come from
-    an account that bypasses channel permissions (an Administrator, or a bot with elevated rights).
-  * Every such message is deleted.
-  * A HUMAN is never moderated: their message is deleted and they get a short explanation. Nothing else happens.
-  * A BOT that is not KAMLA and not on the allow-list is removed from the server (kicked) after a second message
-    within 10 minutes. The first one only gets a warning.
+  * The channel is visible to AND writable by everyone — it is not locked. Its name is the only warning anyone
+    gets; posting in it at all, even once, is treated as unauthorized.
+  * Every message posted there is deleted immediately.
+  * The author — HUMAN or BOT, no exception either way — gets one big, explicit warning the first time within
+    10 minutes, and is removed (kicked) from the server the second time within that window.
   * Safeguards against accidental mass moderation: the owner, KAMLA, allow-listed bots and anyone whose role is not
     below KAMLA's are never kicked; at most 3 kicks per 10 minutes server-wide (then it only alerts the organisers).
   * A newly added bot is announced here (who added it) — announced only, never removed for joining.
-The counters in the panel embed are live and persisted in the config channel (cfg["security"]).
+The counters in the panel embed are live and persisted in the config channel (cfg["security"]); every warning and
+kick alert also shows the running total of people removed through this channel.
 """
 
 import asyncio
@@ -49,23 +49,24 @@ def build_security_embed(guild: discord.Guild, cfg: dict) -> discord.Embed:
     owner = f"<@{guild.owner_id}>" if getattr(guild, "owner_id", None) else None
     contacts = " ".join(x for x in (org.mention if org else None, owner) if x) or "the server organisers"
     embed = discord.Embed(
-        title="🚨 SECURITY NOTICE — Malicious-bot protection",
+        title="⛔ DO NOT USE — this channel is a trap",
         description=(
             "# ⚠️ DO NOT WRITE IN THIS CHANNEL\n"
-            "It is **read-only** and watched by KAMLA. Anything posted here is **deleted immediately**."
+            "It is watched by KAMLA. Anything posted here is **deleted immediately**, and the person or bot who "
+            "posted it is treated as unauthorized — the name is the only warning anyone gets."
         ),
         color=discord.Color.red(),
     )
     embed.add_field(
-        name="What can happen",
-        value=("• A **person** who posts here only has the message deleted — no penalty.\n"
-               "• A **bot** that is not on the allow-list and posts here twice within 10 minutes is "
-               "**removed from the server**.\n"
+        name="What happens if you post here",
+        value=("• Your message is deleted immediately.\n"
+               "• **First time** within 10 minutes: a warning, human or bot, no exception.\n"
+               "• **Second time** within that window: you are **removed from the server**.\n"
                "• KAMLA never removes the owner, itself, allow-listed bots, or anyone ranked above it, and stops "
                f"after {MAX_KICKS} removals per 10 minutes to avoid accidents."),
         inline=False)
     embed.add_field(name="Report / questions", value=f"{contacts} — see the other channels for support.", inline=False)
-    embed.add_field(name="🦵 Bots removed", value=f"**{c['kicks']}**", inline=True)
+    embed.add_field(name="🦵 Removed", value=f"**{c['kicks']}**", inline=True)
     embed.add_field(name="🗑️ Messages deleted", value=f"**{c['deleted']}**", inline=True)
     embed.add_field(name="🔔 Alerts", value=f"**{c['alerts']}**", inline=True)
     embed.set_footer(text="KAMLA • live counters, saved across restarts")
@@ -160,55 +161,69 @@ class SecurityCog(commands.Cog):
         guild, author, channel = message.guild, message.author, message.channel
         await notify.best_effort(message.delete, label="security-delete")
         await _bump(guild, deleted=1)
+        # No exception for humans: anyone who posts here, person or bot, goes through the same warn-then-kick rule.
+        await self._handle_offender(guild, channel, author)
 
-        if not author.bot:
-            # People are never moderated here: explain, nothing more.
-            await notify.best_effort(
-                lambda: channel.send(f"{author.mention} this channel is read-only — your message was removed. "
-                                     "No further action was taken.", delete_after=10,
-                                     allowed_mentions=discord.AllowedMentions(users=[author])),
-                label="security-note")
-            return
-        await self._handle_bot(guild, channel, author)
-
-    async def _handle_bot(self, guild, channel, bot_member) -> None:
+    async def _handle_offender(self, guild, channel, member) -> None:
         cfg = await config_manager.get_config(guild)
         allow = {int(x) for x in cfg.get("security_allowlist", []) if str(x).isdigit()}
-        if bot_member.id in allow:
+        if member.id in allow:
             return
+        total_kicks = counters(cfg)["kicks"]
         now = _clock()
-        key = (guild.id, bot_member.id)
+        key = (guild.id, member.id)
         hits = [t for t in _strikes.get(key, []) if now - t < STRIKE_WINDOW] + [now]
         _strikes[key] = hits
+        who = f"**{member}** (`{member.id}`)"
         if len(hits) < KICK_AFTER:
+            embed = discord.Embed(
+                title="⚠️ WARNING — unauthorized message removed",
+                description=(f"{member.mention} posted in the ⛔ trap channel. The channel's name was the only "
+                             "warning: posting here at all is treated as unauthorized, whether you're a person "
+                             "or a bot.\n\n**One more message here within 10 minutes and you are removed from "
+                             "the server.**"),
+                color=discord.Color.orange())
+            embed.add_field(name="Who", value=who, inline=True)
+            embed.add_field(name="🦵 Total removed through this channel so far", value=f"**{total_kicks}**",
+                            inline=False)
             await notify.best_effort(
-                lambda: channel.send(f"⚠️ {bot_member.mention} is not allowed to post here. One more message within "
-                                     "10 minutes and it will be removed from the server.", delete_after=30,
-                                     allowed_mentions=discord.AllowedMentions.none()), label="security-warn")
+                lambda: channel.send(embed=embed, allowed_mentions=discord.AllowedMentions(users=[member])
+                                     if not member.bot else discord.AllowedMentions.none()),
+                label="security-warn")
             return
         recent = [t for t in _kick_times.get(guild.id, []) if now - t < STRIKE_WINDOW]
         _kick_times[guild.id] = recent
-        reason = _can_kick(guild, bot_member)
+        reason = _can_kick(guild, member)
         if reason is None and len(recent) >= MAX_KICKS:
             reason = f"kick limit reached ({MAX_KICKS} per 10 minutes)"
         if reason is not None:
             await _bump(guild, alerts=1)
-            await notify.best_effort(
-                lambda: channel.send(f"🚨 {bot_member.mention} keeps posting here but was **not** removed ({reason}). "
-                                     "Organisers: please review it.", allowed_mentions=discord.AllowedMentions.none()),
-                label="security-alert")
+            embed = discord.Embed(
+                title="🚨 REPEAT OFFENCE — not removed automatically",
+                description=(f"{who} posted in the trap channel again but was **not** removed ({reason}). "
+                             "Organisers: please review and act manually if needed."),
+                color=discord.Color.red())
+            embed.add_field(name="🦵 Total removed through this channel so far", value=f"**{total_kicks}**",
+                            inline=False)
+            await notify.best_effort(lambda: channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none()),
+                                     label="security-alert")
             return
         ok = await notify.best_effort(
-            lambda: bot_member.kick(reason="KAMLA security: bot posted repeatedly in the security channel"),
+            lambda: member.kick(reason="KAMLA: posted in the ⛔ do-not-use trap channel more than once"),
             label="security-kick")
         if ok:
             _kick_times.setdefault(guild.id, []).append(now)
             _strikes.pop(key, None)
-            await _bump(guild, kicks=1)
-            await notify.best_effort(
-                lambda: channel.send(f"🦵 Removed bot **{bot_member}** (`{bot_member.id}`) after repeated unauthorized "
-                                     "messages here.", allowed_mentions=discord.AllowedMentions.none()),
-                label="security-log")
+            new_total = counters(await _bump(guild, kicks=1))["kicks"]
+            embed = discord.Embed(
+                title="🦵 REMOVED — repeated trap-channel message",
+                description=(f"{who} was removed from the server after posting in the ⛔ trap channel more than "
+                             "once within 10 minutes. The channel's name ('do not use') was the only warning given."),
+                color=discord.Color.dark_red())
+            embed.add_field(name="🦵 Total removed through this channel so far", value=f"**{new_total}**",
+                            inline=False)
+            await notify.best_effort(lambda: channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none()),
+                                     label="security-log")
         else:
             await _bump(guild, alerts=1)
 

@@ -282,22 +282,28 @@ def test_the_panel_is_a_prominent_warning_with_mentions_and_a_live_counter():
     g = SecGuild()
     g.roles.append(FakeRole("ORG", position=3))
     e = sec.build_security_embed(g, {"security": {"kicks": 3, "deleted": 12, "alerts": 1}})
-    assert "SECURITY NOTICE" in e.title and "DO NOT WRITE" in e.description and e.color == discord.Color.red()
+    assert "DO NOT USE" in e.title and "DO NOT WRITE" in e.description and e.color == discord.Color.red()
     by = {f.name: f.value for f in e.fields}
-    assert by["🦵 Bots removed"] == "**3**" and by["🗑️ Messages deleted"] == "**12**" and by["🔔 Alerts"] == "**1**"
+    assert by["🦵 Removed"] == "**3**" and by["🗑️ Messages deleted"] == "**12**" and by["🔔 Alerts"] == "**1**"
     assert f"<@{g.owner_id}>" in by["Report / questions"] and "ORG" in str(g.roles[-1].name)
-    assert "deleted" in by["What can happen"] and "removed from the server" in by["What can happen"]
+    assert "deleted" in by["What happens if you post here"] and "removed from the server" in by[
+        "What happens if you post here"]
 
 
-async def test_a_person_is_never_moderated_only_their_message_is_deleted(env):
+async def test_a_person_is_warned_first_then_removed_on_the_second_message_same_as_a_bot(env):
     g = SecGuild()
     cog = sec.SecurityCog(bot())
-    human = types.SimpleNamespace(id=13, bot=False, mention="<@13>")
-    for _ in range(5):
-        m = await say(cog, g, human)
-        m.delete.assert_awaited_once()
-    c = sec.counters(env.data[g.id])
-    assert c["deleted"] == 5 and c["kicks"] == 0
+    human = Bot_(13, g)
+    human.bot = False
+    m1 = await say(cog, g, human)
+    m1.delete.assert_awaited_once()
+    assert not human.kicked and sec.counters(env.data[g.id])["kicks"] == 0 and sec.counters(env.data[g.id])["deleted"] == 1
+    m2 = await say(cog, g, human)
+    m2.delete.assert_awaited_once()
+    assert human.kicked and sec.counters(env.data[g.id])["kicks"] == 1 and sec.counters(env.data[g.id])["deleted"] == 2
+    # Both the warning and the kick alert show the running total removed through the trap channel.
+    totals = [f.value for m in g.sec.messages if m.embed is not None for f in m.embed.fields if "Total removed" in f.name]
+    assert totals == ["**0**", "**1**"]
 
 
 async def test_a_bot_is_warned_first_then_removed_on_the_second_message(env):
@@ -308,7 +314,7 @@ async def test_a_bot_is_warned_first_then_removed_on_the_second_message(env):
     assert not rogue.kicked and sec.counters(env.data[g.id])["kicks"] == 0
     await say(cog, g, rogue)
     assert rogue.kicked and sec.counters(env.data[g.id])["kicks"] == 1
-    assert any("Removed bot" in (m.content or "") for m in g.sec.messages)
+    assert any(m.embed is not None and "REMOVED" in m.embed.title for m in g.sec.messages)
 
 
 async def test_safeguards_allowlist_owner_higher_role_and_missing_permission(env):
@@ -365,4 +371,4 @@ async def test_counters_are_persisted_and_the_panel_embed_is_refreshed(env):
     await asyncio.sleep(0.05)
     assert env.data[g.id]["security"]["kicks"] == 2                      # stored in the config: survives restarts
     shown = {f.name: f.value for f in panel.embed.fields}
-    assert shown["🦵 Bots removed"] == "**2**" and shown["🗑️ Messages deleted"] == "**5**"
+    assert shown["🦵 Removed"] == "**2**" and shown["🗑️ Messages deleted"] == "**5**"
