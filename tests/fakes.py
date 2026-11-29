@@ -177,6 +177,7 @@ class FakeGuild:
         self.edits = 0
         self.deleted = 0
         self.icon = None
+        self.members: list = []            # non-bot headcount for the server-compatibility check; empty by default
 
     async def _noop(self, **kw):
         return None

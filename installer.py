@@ -33,6 +33,12 @@ REQUIRED_PERMISSIONS = (
 )
 # Channels / categories a brand-new Discord server comes with.
 DEFAULT_NAMES = frozenset({"general", "General", "Text Channels", "Voice Channels"})
+# A server this small is still treated as "fresh" even if it already has a little of its own stuff — a brand
+# new Discord server already comes with 2 default channels (general text + General voice, often inside 2
+# default categories too), so zero tolerance was rejecting servers that hadn't been touched at all.
+MAX_FOREIGN_CHANNELS = 5
+MAX_FOREIGN_ROLES = 2
+MAX_NON_BOT_MEMBERS = 5
 REMINDER_INTERVAL = 300.0           # hierarchy reminders: at most one per 5 minutes
 _last_reminder: dict[int, float] = {}
 _clock = time.monotonic
@@ -102,21 +108,28 @@ def check_compatibility(guild: discord.Guild) -> Compatibility:
     foreign_ch = [c for c in guild.channels if not is_kamla_channel(c) and c.name not in DEFAULT_NAMES]
     foreign_roles = [r.name for r in guild.roles
                      if not r.is_default() and not r.managed and r.name not in KAMLA_ROLE_NAMES]
+    human_members = [m for m in guild.members if not m.bot]
     out.foreign_channels = [c.name for c in foreign_ch]
     out.foreign_roles = foreign_roles
     out.already_installed = bool(cfg.get("format")) or any(
         c.name in (CAT_ORGCOM, CAT_GA, CAT_PLAY, CAT_INFO, CAT_SECURITY) for c in guild.categories)
 
+    too_many_channels = len(foreign_ch) > MAX_FOREIGN_CHANNELS
+    too_many_roles = len(foreign_roles) > MAX_FOREIGN_ROLES
+    too_many_members = len(human_members) > MAX_NON_BOT_MEMBERS
+
     structure = Check("compat", "Checking server compatibility")
     if out.already_installed:
         structure.state, structure.detail = "ok", "KAMLA structure found — setup will resume and only add what is missing"
-    elif foreign_ch or foreign_roles:
+    elif too_many_channels or too_many_roles or too_many_members:
         structure.state = "failed"
         bits = []
-        if foreign_ch:
-            bits.append(f"{len(foreign_ch)} existing channel(s)/categor(ies)")
-        if foreign_roles:
-            bits.append(f"{len(foreign_roles)} existing role(s)")
+        if too_many_channels:
+            bits.append(f"{len(foreign_ch)} existing channel(s)/categor(ies) (max {MAX_FOREIGN_CHANNELS})")
+        if too_many_roles:
+            bits.append(f"{len(foreign_roles)} existing role(s) (max {MAX_FOREIGN_ROLES})")
+        if too_many_members:
+            bits.append(f"{len(human_members)} member(s) without bots (max {MAX_NON_BOT_MEMBERS})")
         structure.detail = "This server is already populated: " + " and ".join(bits)
     else:
         structure.state, structure.detail = "ok", "Fresh server"
@@ -133,8 +146,9 @@ def check_compatibility(guild: discord.Guild) -> Compatibility:
     if out.ok:
         out.headline = "✅ Safe to install."
     elif structure.state == "failed":
-        out.headline = ("⛔ This server already has channels or roles. **KAMLA recommends a fresh server** — it will not "
-                        "wipe or restructure an existing one, so no setup is offered here.")
+        out.headline = ("⛔ This server already has too much of its own stuff set up (channels, roles, or members). "
+                        "**KAMLA recommends a fresh server** — it will not wipe or restructure an existing one, so "
+                        "no setup is offered here.")
     else:
         out.headline = "⛔ Setup is paused until the problems below are fixed."
     return out

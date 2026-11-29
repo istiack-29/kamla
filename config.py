@@ -18,7 +18,10 @@ _MISS_TTL = 60.0
 CHANNEL_NAME = CH_CONFIG
 WARNING_MSG = (
     "⚠️ **DO NOT DELETE THIS CHANNEL.** KAMLA USES IT AS ITS INTERNAL STORAGE.\n"
-    "Deleting this channel will cause KAMLA to recreate it and restore the last known configuration."
+    "Deleting this channel will cause KAMLA to recreate it and restore the last known configuration.\n\n"
+    "🔕 Nobody can post here and KAMLA only writes to it for its own bookkeeping, so there's nothing to read — "
+    "Discord has no way for a bot (or a server admin, for that matter) to mute a channel for everyone; each "
+    "person has to do it themselves. Right-click the channel → **Mute Channel** and you'll never hear from it."
 )
 
 CONFIG_FILE = "kamla-config.json"       # large configs (over one message) are stored as this attached file

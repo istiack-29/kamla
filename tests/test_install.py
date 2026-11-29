@@ -162,18 +162,47 @@ def test_a_fresh_server_is_compatible():
 
 async def test_a_populated_server_gets_no_setup_and_a_fresh_server_recommendation():
     g = World()
-    await g.create_text_channel("our-community-chat")
+    for i in range(6):                            # over MAX_FOREIGN_CHANNELS (5) — clearly "populated"
+        await g.create_text_channel(f"our-community-chat-{i}")
     await g.create_role("Moderators")
     status, compat = await inst.setup_on_join(g, User())
-    assert not compat.ok and "our-community-chat" in compat.foreign_channels and "Moderators" in compat.foreign_roles
+    assert not compat.ok and "our-community-chat-0" in compat.foreign_channels and "Moderators" in compat.foreign_roles
     assert "fresh server" in compat.headline.lower()
     msg = status.messages[0]
     assert msg.view is None                                              # no Create Now button
     assert "recommends a fresh server" in msg.embed.description.lower()
 
 
+def test_a_server_with_a_little_of_its_own_stuff_is_still_treated_as_fresh():
+    # Up to the tolerance in every dimension at once: still fine, not "populated".
+    g = World()
+    for i in range(inst.MAX_FOREIGN_CHANNELS):
+        ch = FakeChannel(g, f"our-chat-{i}")
+        g._channels[ch.id] = ch
+    for i in range(inst.MAX_FOREIGN_ROLES):
+        g.roles.append(FakeRole(f"Custom Role {i}", position=1))
+    g.members = [types.SimpleNamespace(bot=False) for _ in range(inst.MAX_NON_BOT_MEMBERS)]
+    c = inst.check_compatibility(g)
+    assert c.ok and c.checks[0].detail == "Fresh server"
+
+
+def test_a_server_just_over_the_tolerance_in_any_one_dimension_is_populated():
+    g = World()
+    g.members = [types.SimpleNamespace(bot=False) for _ in range(inst.MAX_NON_BOT_MEMBERS + 1)]
+    c = inst.check_compatibility(g)
+    assert not c.ok and f"max {inst.MAX_NON_BOT_MEMBERS}" in c.checks[0].detail
+    assert "member(s)" in c.checks[0].detail
+
+
+async def _make_populated(g):
+    """Adds enough foreign channels to clearly exceed MAX_FOREIGN_CHANNELS, whatever it's currently set to."""
+    for i in range(inst.MAX_FOREIGN_CHANNELS + 1):
+        await g.create_text_channel(f"busy-server-{i}")
+
+
 async def test_run_install_refuses_a_populated_server_and_touches_nothing():
     g = World()
+    await _make_populated(g)
     keep = await g.create_text_channel("keep-me")
     status = await g.create_text_channel(naming.CH_STATUS)
     created, deleted, edits = len(g.create_calls), g.deleted, g.edits
@@ -477,7 +506,7 @@ async def test_st_works_only_in_server_status_and_only_for_the_installer(env):
 
 async def test_st_on_a_populated_server_explains_instead_of_building(env):
     g = World()
-    await g.create_text_channel("busy-server")
+    await _make_populated(g)
     await env.update_config(g, installer_id=777)
     i = st_interaction(g, 777, naming.CH_STATUS)
     with mock.patch.object(inst, "run_install", mock.AsyncMock()) as run:
@@ -498,7 +527,7 @@ async def test_create_now_button_is_installer_only_and_hidden_checks_are_rerun(e
     ok.response.send_modal = mock.AsyncMock()
     await view.create_now.callback(ok)
     assert isinstance(ok.response.send_modal.await_args.args[0], inst.SetupModal)
-    await g.create_text_channel("someone-added-this-meanwhile")            # server became populated after the join
+    await _make_populated(g)                                               # server became populated after the join
     late = st_interaction(g, 777, naming.CH_STATUS)
     late.response.send_modal = mock.AsyncMock()
     await view.create_now.callback(late)
