@@ -32,16 +32,6 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 ---
 
-03 / THIRD-PARTY MATERIALS
-
-KAMLA may use third-party software, libraries, fonts, icons, images, audio, and other externally sourced materials.
-
-Such materials remain the property of their respective owners and are governed by their own licenses and terms. They are not automatically covered by the MIT License applied to KAMLA's original source code.
-
-Users are responsible for reviewing and complying with the applicable licenses before using or redistributing third-party materials.
-
----
-
 <p align="center">
   <strong>KAMLA</strong><br/>
   <sub>Open source. Community driven. Built to evolve.</sub>
