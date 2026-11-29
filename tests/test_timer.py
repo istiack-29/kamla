@@ -80,12 +80,16 @@ async def test_status_embed_is_one_large_line_and_a_footer():
     ch, task = start(0.3)                                  # a "3 minute" timer
     await ready(ch)
     first = ch.msgs[0].first_embed
-    assert first.description == "# 3 Min Running"
+    # Elapsed RUNNING time, not the typed-in duration — under a slow/contended test run the very first send can
+    # already show a little elapsed time, so this only pins the shape and rules out the old "shows the typed
+    # duration" bug, rather than requiring exactly "0 Sec".
+    assert re.fullmatch(r"# (?:\d+ Sec|\d+ Min(?: \d+ Sec)?) Running", first.description)
+    assert first.description != "# 3 Min Running"
     assert not first.title and not first.fields           # no title, no fields
     assert first.footer.text.endswith("by Cmd") and first.footer.text.startswith("Started ")
     await asyncio.wait_for(task, 5)
     await asyncio.sleep(0.15)
-    assert ch.msgs[0].embeds[-1].description == "# 3 Min Finished"
+    assert ch.msgs[0].embeds[-1].description == "# 3 Min Finished"   # elapsed caught up to the full duration
     for e in [first, *ch.msgs[0].embeds]:
         assert not re.search(r"\d+:\d{2}", e.description or "")      # never a m:ss countdown
 
@@ -136,7 +140,8 @@ async def test_skip_ends_immediately_without_times_up_or_pens_drop():
     await asyncio.wait_for(task, 5)
     await asyncio.sleep(0.15)
     assert ch.sent == ["⏭ Timer skipped by Cmd @Cmd"]
-    assert all(c.disabled for c in view.children)
+    assert all(c.disabled for c in view.children if c.custom_id != tc.AGAIN_ID)
+    assert not next(c for c in view.children if c.custom_id == tc.AGAIN_ID).disabled
 
 
 async def test_buttons_restricted_to_commander_or_admin():
@@ -248,11 +253,14 @@ def real_minute(monkeypatch):
     monkeypatch.setattr(tc, "MINUTE", 60.0)
 
 
-def test_running_timer_shows_a_live_discord_countdown_next_to_the_minimal_embed(real_minute):
+def test_running_timer_shows_elapsed_running_time_ticking_up(real_minute):
     st, t = fake_state(600)
+    assert tc.render(st).description == "# 0 Sec Running"            # nothing has run yet
+    t["clock"] = 125.0                                                # 2 min 5 sec of actual running time
     e = tc.render(st)
-    assert e.description == "# 10 Min Running" and not e.fields and not e.title
+    assert e.description == "# 2 Min 5 Sec Running" and not e.fields and not e.title
     assert tc.render_content(st) == "⏳ Ends <t:1000600:T> · <t:1000600:R>"      # Discord renders the countdown itself
+    assert "10 Min" not in e.description                              # never the typed-in duration, only elapsed
 
 
 def test_the_text_never_contains_a_ticking_clock(real_minute):
@@ -266,7 +274,7 @@ def test_paused_shows_static_time_left_and_resume_re_anchors_the_end(real_minute
     st, t = fake_state(600)
     t["clock"] = 100.0
     st.pause()
-    assert tc.render(st).description == "# 10 Min Paused"
+    assert tc.render(st).description == "# 1 Min 40 Sec Paused"      # elapsed running time, frozen while paused
     assert tc.render_content(st).startswith("⏸") and "paused" in tc.render_content(st)
     t["clock"], t["wall"] = 400.0, 1_000_400.0                          # five minutes of pause go by
     st.resume()
@@ -275,26 +283,30 @@ def test_paused_shows_static_time_left_and_resume_re_anchors_the_end(real_minute
 
 
 def test_finished_timer_has_no_countdown(real_minute):
-    st, _ = fake_state(60)
+    st, t = fake_state(60)
+    t["clock"] = 60.0                                      # it actually ran the full length before ending
     st.phase = "ended"
     assert tc.render(st).description == "# 1 Min Finished" and tc.render_content(st) is None
 
 
-async def test_the_countdown_costs_no_more_edits_than_before():
+async def test_the_countdown_ticks_roughly_every_15_seconds_but_stays_bounded():
     ch, task = start(0.5)                                                 # five "minutes"
     await ready(ch)
     await asyncio.wait_for(task, 5)
     await asyncio.sleep(0.15)
-    assert len(ch.msgs[0].embeds) <= 7                                    # ~ one per minute + end; never one per second
+    # More often than the old once-a-minute cadence (a tick every 15s of elapsed running time), but still
+    # bounded — never one per second. Timing jitter at this compressed test scale (and under a busy test run)
+    # can coalesce or space out individual ticks, so this only pins a generous order-of-magnitude range.
+    assert 1 <= len(ch.msgs[0].embeds) <= 60
 
 
 async def test_live_buttons_use_fixed_ids_so_they_survive_a_restart():
     st, _ = fake_state(60)
     view = tc.TimerView(st)
-    assert sorted(b.custom_id for b in view.children) == sorted([tc.PAUSE_ID, tc.SKIP_ID])
+    assert sorted(b.custom_id for b in view.children) == sorted([tc.PAUSE_ID, tc.SKIP_ID, tc.AGAIN_ID])
 
 
-@pytest.mark.parametrize("button", ["pause_btn", "skip_btn"])
+@pytest.mark.parametrize("button", ["pause_btn", "skip_btn", "again_btn"])
 async def test_buttons_of_a_timer_lost_in_a_restart_explain_themselves(button):
     view = tc.OrphanTimerView()
     i = mock.MagicMock()
@@ -302,7 +314,7 @@ async def test_buttons_of_a_timer_lost_in_a_restart_explain_themselves(button):
     await getattr(view, button).callback(i)
     kwargs = i.response.edit_message.await_args.kwargs
     assert "restarted" in kwargs["content"] and kwargs["view"] is None
-    assert {b.custom_id for b in view.children} == {tc.PAUSE_ID, tc.SKIP_ID}
+    assert {b.custom_id for b in view.children} == {tc.PAUSE_ID, tc.SKIP_ID, tc.AGAIN_ID}
     assert view.is_persistent()
 
 

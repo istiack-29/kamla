@@ -248,7 +248,8 @@ class TimerState:
 
     _seq = 0
 
-    def __init__(self, channel, starter, total, started_fmt, tz_label, clock=time.monotonic, wall=time.time):
+    def __init__(self, channel, starter, total, started_fmt, tz_label, tz_mins=0, tz_str="+00:00",
+                clock=time.monotonic, wall=time.time):
         TimerState._seq += 1
         self.id = TimerState._seq
         self.channel = channel
@@ -256,6 +257,9 @@ class TimerState:
         self.total = total
         self.started_fmt = started_fmt
         self.tz_label = tz_label
+        # Kept only so the "Again" button can start a fresh, identical timer without re-parsing anything.
+        self.tz_mins = tz_mins
+        self.tz_str = tz_str
         self.ended_fmt = ""
         self._clock = clock
         self._wall = wall
@@ -300,15 +304,20 @@ class TimerState:
 
 
 def render(state: TimerState) -> discord.Embed:
-    """Minimal on purpose: ONE large line ("5 Min Running") and a footer with the start time and the starter.
-    No title, description block or fields. The live Discord countdown (<t:..:R>, drawn by each viewer's client,
-    so it costs no edits) lives in the message content, see :func:`render_content`."""
+    """Minimal on purpose: ONE large line ("15 Sec Running", "1 Min Running", "1 Min 15 Sec Running", …) and a
+    footer with the start time and the starter. The line shows ELAPSED running time (time actually spent
+    running, paused periods excluded) — not the duration that was typed in — ticking up in 15-second steps
+    while it runs (see the tick schedule in :func:`_run_countdown`), so it reads 0 Sec, 15 Sec, 30 Sec, 45 Sec,
+    1 Min, 1 Min 15 Sec, … exactly like a stopwatch. No title or description block. The live Discord countdown
+    to the end (<t:..:R>, drawn by each viewer's client, so it costs no edits) lives in the message content,
+    see :func:`render_content`."""
     word = {"running": "Paused" if state.paused else "Running", "ended": "Finished",
             "skipped": "Skipped", "replaced": "Replaced"}.get(state.phase, "Running")
     colors = {"Running": discord.Color.green(), "Paused": discord.Color.orange(),
               "Finished": discord.Color.dark_grey(), "Skipped": discord.Color.dark_grey(),
               "Replaced": discord.Color.dark_grey()}
-    embed = discord.Embed(description=f"# {title_for(state.total * 60.0 / MINUTE)} {word}", color=colors[word])
+    elapsed = state.running() * 60.0 / MINUTE
+    embed = discord.Embed(description=f"# {title_for(elapsed)} {word}", color=colors[word])
     embed.set_footer(text=f"Started {state.started_fmt} ({state.tz_label}) • by {state.starter.display_name}")
     return embed
 
@@ -322,12 +331,13 @@ def render_content(state: TimerState) -> str | None:
     return f"⏳ Ends <t:{state.end_epoch}:T> · <t:{state.end_epoch}:R>"
 
 
-PAUSE_ID, SKIP_ID = "kamla:timer:pause", "kamla:timer:skip"
+PAUSE_ID, SKIP_ID, AGAIN_ID = "kamla:timer:pause", "kamla:timer:skip", "kamla:timer:again"
 
 
 class TimerView(discord.ui.View):
-    """Pause / Resume and Skip. Only the commander or an admin may use them —
-    otherwise any debater could pause or skip a speech."""
+    """Poi (pause/resume), Skip, and Again. Poi/Skip may only be used by the commander or an admin —
+    otherwise any debater could pause or skip a speech. Again is always available (it just queues a brand-new
+    timer of the same length) and is never disabled, including once this one has finished."""
 
     def __init__(self, state: TimerState):
         super().__init__(timeout=None)
@@ -335,7 +345,8 @@ class TimerView(discord.ui.View):
 
     def disable_all(self) -> None:
         for child in self.children:
-            child.disabled = True
+            if getattr(child, "custom_id", None) != AGAIN_ID:
+                child.disabled = True
 
     async def _allowed(self, interaction: discord.Interaction) -> bool:
         user = interaction.user
@@ -350,7 +361,7 @@ class TimerView(discord.ui.View):
                 "Only the timer's commander or an admin can use these buttons.", ephemeral=True)
         return ok
 
-    @discord.ui.button(label="Pause", emoji="⏸", style=discord.ButtonStyle.secondary, custom_id=PAUSE_ID)
+    @discord.ui.button(label="Poi", emoji="⏸", style=discord.ButtonStyle.secondary, custom_id=PAUSE_ID)
     async def pause_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self._allowed(interaction):
             return
@@ -360,7 +371,7 @@ class TimerView(discord.ui.View):
             return
         if st.paused:
             st.resume()
-            button.label, button.emoji = "Pause", "⏸"
+            button.label, button.emoji = "Poi", "⏸"
         else:
             st.pause()
             button.label, button.emoji = "Resume", "▶"
@@ -378,6 +389,21 @@ class TimerView(discord.ui.View):
         self.disable_all()
         await interaction.response.edit_message(content=render_content(st), embed=render(st), view=self)
 
+    @discord.ui.button(label="Again", emoji="🔁", style=discord.ButtonStyle.success, custom_id=AGAIN_ID)
+    async def again_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not await self._allowed(interaction):
+            return
+        st = self.state
+        channel = st.channel
+        old = _active_timers.pop(channel.id, None)
+        if old and not old.done() and old is not asyncio.current_task():
+            old.cancel()
+        new_total = st.total
+        task = asyncio.create_task(_run_countdown(channel, interaction.user, new_total, st.tz_mins, st.tz_str))
+        _active_timers[channel.id] = task
+        await interaction.response.send_message(
+            f"🔁 Starting another {title_for(new_total * 60.0 / MINUTE)} timer…", ephemeral=True, delete_after=5)
+
 
 class OrphanTimerView(discord.ui.View):
     """Registered once at start-up. A timer's buttons are bound to its message while it runs; after a restart
@@ -391,12 +417,16 @@ class OrphanTimerView(discord.ui.View):
         await interaction.response.edit_message(
             content="⌛ This timer stopped because KAMLA restarted. Send the time again to start a new one.", view=None)
 
-    @discord.ui.button(label="Pause", emoji="⏸", style=discord.ButtonStyle.secondary, custom_id=PAUSE_ID)
+    @discord.ui.button(label="Poi", emoji="⏸", style=discord.ButtonStyle.secondary, custom_id=PAUSE_ID)
     async def pause_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._lost(interaction)
 
     @discord.ui.button(label="Skip", emoji="⏭", style=discord.ButtonStyle.danger, custom_id=SKIP_ID)
     async def skip_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._lost(interaction)
+
+    @discord.ui.button(label="Again", emoji="🔁", style=discord.ButtonStyle.success, custom_id=AGAIN_ID)
+    async def again_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._lost(interaction)
 
 
@@ -423,13 +453,14 @@ async def _run_countdown(
     tz_label = _tz_label(tz_str)
     total = float(total_seconds)
 
-    state = TimerState(channel, starter, total, started_fmt, tz_label)
+    state = TimerState(channel, starter, total, started_fmt, tz_label, tz_offset_mins, tz_str)
     view = TimerView(state)
     state.view = view
     state.msg = await edits.run(lambda: channel.send(content=render_content(state), embed=render(state), view=view),
                                 label="timer-start")
 
-    # One edit per whole minute / pause / resume / end, instead of one per second.
+    # One edit per 15 (scaled) seconds of elapsed RUNNING time / pause / resume / end, instead of one per second.
+    TICK = MINUTE / 4.0  # a quarter of a "minute" — 15 real seconds in production; tests shrink MINUTE to match
     edit_key = ("timer", channel.id, state.id)
 
     async def _edit() -> None:
@@ -449,10 +480,10 @@ async def _run_countdown(
             announcements.append((MINUTE, f"1 Mins Done, {_mins_text(left)} left {mention}"))
             if total > 2 * MINUTE:
                 announcements.append((left, f"{_mins_text(left)} done, 1 mins left {mention}"))
-    marks = [k * MINUTE for k in range(1, int(total // MINUTE) + 1) if k * MINUTE < total - 1e-6]
-    schedule = sorted({t for t, _ in announcements} | set(marks) | {total})
+    ticks = [k * TICK for k in range(1, int(total // TICK) + 1) if k * TICK < total - 1e-6]
+    schedule = sorted({t for t, _ in announcements} | set(ticks) | {total})
     fired: set[float] = set()
-    last_minute = 0
+    last_tick = 0
 
     try:
         while state.phase == "running":
@@ -464,9 +495,9 @@ async def _run_countdown(
                     fired.add(t)
                     await edits.run(lambda tx=text: channel.send(content=tx, allowed_mentions=_QUIET), label="timer-announce")
 
-            minute = int(running // MINUTE)
-            if minute > last_minute:
-                last_minute = minute
+            tick = int(running // TICK)
+            if tick > last_tick:
+                last_tick = tick
                 timer_edits.submit(edit_key, _edit)
 
             if running >= total - 1e-6:
