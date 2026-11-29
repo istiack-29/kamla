@@ -30,6 +30,14 @@ def is_kind(name: str, kind: str) -> bool:
     return base_name(name).strip().lower() == kind.lower()
 
 
+def is_timer_or_poi(name: str) -> bool:
+    """Timer channels of any room category, plus the legacy poi channel that older servers may still have.
+
+    The two are treated as exactly the same channel everywhere KAMLA looks at one: same optional-dot timer
+    parsing, same `.allin` handling, nothing watched or deleted beyond what the timer feature already does."""
+    return is_kind(name, "timer") or is_kind(name, "poi")
+
+
 def valid_discord_name(name: str) -> bool:
     """Discord accepts 1-100 characters; text-channel names may not contain spaces (Discord would rewrite them)."""
     return 1 <= len(name) <= 100 and name == name.strip()

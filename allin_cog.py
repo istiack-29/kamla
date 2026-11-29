@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import discord
 from discord.ext import commands
 
-from naming import is_kind
+from naming import is_timer_or_poi
 from ratelimit import notify
 
 log = logging.getLogger("kamla.allin")
@@ -103,7 +103,7 @@ def describe_result(result: PushResult) -> str:
 
 def _is_allin_channel(channel) -> bool:
     """Timer channels of any room category, plus the legacy poi channel that older servers may still have."""
-    return isinstance(channel, discord.TextChannel) and (is_kind(channel.name, "timer") or is_kind(channel.name, "poi"))
+    return isinstance(channel, discord.TextChannel) and is_timer_or_poi(channel.name)
 
 
 async def handle_allin_message(message: discord.Message) -> None:

@@ -359,6 +359,12 @@ def test_the_documented_example_names_are_exactly_these():
     assert naming.base_name(naming.CH_TIMER) == "timer" and naming.is_kind("⏱️︱Timer", "timer")
 
 
+def test_timer_and_legacy_poi_channels_are_treated_as_the_same_channel():
+    assert naming.is_timer_or_poi(naming.CH_TIMER) and naming.is_timer_or_poi("timer")
+    assert naming.is_timer_or_poi("poi") and naming.is_timer_or_poi("🧑‍⚖️︱POI")
+    assert not naming.is_timer_or_poi("general") and not naming.is_timer_or_poi("tab")
+
+
 async def test_the_four_read_only_channels_deny_everyone_from_sending():
     g = World()
     await full_install(g)

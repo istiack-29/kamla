@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from config import config_manager, ADMIN_ROLE_NAMES
 from ratelimit import timer_edits, edits, describe
-from naming import is_kind
+from naming import is_timer_or_poi
 import allin_cog
 
 log = logging.getLogger("kamla.timer")
@@ -162,7 +162,9 @@ def title_for(total_seconds: float) -> str:
 
 
 def is_timer_channel(channel) -> bool:
-    return isinstance(channel, discord.TextChannel) and is_kind(channel.name, "timer")
+    """A ⏱️︱timer channel, or the legacy poi channel — the two behave identically (optional-dot timer
+    parsing, same `.allin` handling); neither is watched or has messages deleted beyond that."""
+    return isinstance(channel, discord.TextChannel) and is_timer_or_poi(channel.name)
 
 
 class TimerCog(commands.Cog):
@@ -182,7 +184,8 @@ class TimerCog(commands.Cog):
     async def on_message(self, message: discord.Message):
         """One timer for every channel — there is no separate POI feature any more.
 
-        * In the dedicated ⏱️︱timer channel: `5m`, `2h`, `4h45m` (dot optional).
+        * In the dedicated ⏱️︱timer channel, or a legacy poi channel (the two are the same channel as far
+          as KAMLA is concerned): `5m`, `2h`, `4h45m` (dot optional).
         * Anywhere else: the message must start with a dot (`.5m`, `.4h 45m`).
         * `.allin` (timer / legacy poi channels) is handed to the existing All-In implementation.
         The user's message is NEVER deleted, and anything that is not a timer is ignored."""

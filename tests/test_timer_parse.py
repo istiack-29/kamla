@@ -118,8 +118,9 @@ async def test_dotted_timer_works_in_any_channel_before_installation(started, na
     msg.delete.assert_not_awaited()                              # the user's message is never deleted
 
 
-async def test_undotted_timer_only_in_the_timer_channel(started):
-    for name, expect in ((CH_TIMER, True), ("timer", True), ("general", False), ("poi", False)):
+async def test_undotted_timer_only_in_the_timer_or_poi_channel(started):
+    # poi is the legacy name for the same channel as timer — dot-optional there too, not watched/deleted.
+    for name, expect in ((CH_TIMER, True), ("timer", True), ("general", False), ("poi", True)):
         started.clear()
         tc._active_timers.clear()
         msg, _ = message("4h45m", name)
