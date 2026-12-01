@@ -69,7 +69,7 @@ async def test_kamla_invite_comes_from_the_links_channel_and_creates_no_role():
     assert [r.name for r in g.roles] == roles_before and "KAMLA" not in [r.name for r in g.roles if not r.managed]
     assert not any(kind == "role" for kind, _ in g.create_calls)             # KAMLA never creates a role for this
     assert await ir.ensure_dev_invite(g, OWNER) == url                        # idempotent: same link, nothing new
-    assert len([i for i in g.live.values()]) == 9                             # one invite per role entry, no extras
+    assert len([i for i in g.live.values()]) == 1                             # just the one KAMLA invite, no extras
 
 
 async def test_without_a_links_channel_there_is_simply_no_invite():
@@ -140,7 +140,21 @@ async def test_webhook_fallback_uses_a_link_button_only(monkeypatch):
 
 
 async def test_no_invite_means_no_role_button(monkeypatch):
-    assert webhook._webhook_components("") == []
+    webhook._admin_invite_urls.clear()
+    assert webhook._webhook_components(999, "") == []
+
+
+async def test_admin_invite_adds_a_second_button_without_a_second_message(monkeypatch):
+    webhook._admin_invite_urls.clear()
+    assert webhook._webhook_components(1, "https://discord.gg/join") == [
+        {"type": 1, "components": [
+            {"type": 2, "style": 5, "label": "Join server", "emoji": {"name": "👑"}, "url": "https://discord.gg/join"}]}]
+    webhook.set_admin_invite(1, "https://discord.gg/admin")
+    comps = webhook._webhook_components(1, "https://discord.gg/join")[0]["components"]
+    assert [c["label"] for c in comps] == ["Join server", "Admin access"]
+    assert comps[1]["url"] == "https://discord.gg/admin"
+    webhook.set_admin_invite(1, "")                                        # cleared → back to just the one button
+    assert len(webhook._webhook_components(1, "https://discord.gg/join")[0]["components"]) == 1
 
 
 # ── leave button ──────────────────────────────────────────────────────────────

@@ -20,8 +20,17 @@ class Att:
 
 class Msg:
     def __init__(self, author, content="", attachments=()):
+        self.id = next(_gid)
         self.author, self.content, self.attachments = author, content, list(attachments)
         self.created_at = None
+        self.deleted = False
+
+    async def edit(self, content=None, attachments=()):
+        self.content = content if content is not None else self.content
+        self.attachments = list(attachments)
+
+    async def delete(self):
+        self.deleted = True
 
 
 class Chan:
@@ -39,11 +48,21 @@ class Chan:
         atts = []
         if file is not None:
             atts.append(Att(file.filename, file.fp.read()))
-        self.msgs.append(Msg(ME, content or "", atts))
+        m = Msg(ME, content or "", atts)
+        self.msgs.append(m)
+        return m
+
+    async def fetch_message(self, mid):
+        import discord
+        for m in self.msgs:
+            if m.id == mid and not m.deleted:
+                return m
+        raise discord.NotFound(types.SimpleNamespace(status=404, reason="x", headers={}), {"message": "x", "code": 0})
 
     async def history(self, limit=100, oldest_first=False):
-        for m in reversed(self.msgs):
-            yield m
+        for m in list(reversed(self.msgs))[:limit]:
+            if not m.deleted:
+                yield m
 
 
 class Guild:
@@ -59,6 +78,7 @@ def clean():
     cfgmod.ConfigManager._cache.clear()
     cfgmod.ConfigManager._channel_ids.clear()
     cfgmod.ConfigManager._miss_until.clear()
+    cfgmod.ConfigManager._message_ids.clear()
 
 
 def fresh():
@@ -68,6 +88,7 @@ def fresh():
 def restart():
     cfgmod.ConfigManager._cache.clear()
     cfgmod.ConfigManager._miss_until.clear()
+    cfgmod.ConfigManager._message_ids.clear()   # a real restart loses the in-memory "which message" pointer too
 
 
 async def test_small_config_is_one_inline_message_and_survives_a_restart():
@@ -79,6 +100,18 @@ async def test_small_config_is_one_inline_message_and_survives_a_restart():
     assert await fresh().get_config(g) == {"locked": True}
 
 
+async def test_config_stays_one_message_edited_in_place():
+    ch = Chan(cfgmod.CHANNEL_NAME)
+    g = Guild(ch)
+    m = fresh()
+    assert await m.set_config(g, {"v": 1}) is True
+    assert await m.set_config(g, {"v": 2}) is True
+    assert await m.set_config(g, {"v": 3}) is True
+    assert len(ch.msgs) == 1 and ch.msgs[0].content == '{"v": 3}'          # never a second message
+    restart()
+    assert await fresh().get_config(g) == {"v": 3}
+
+
 async def test_large_config_is_saved_as_a_file_instead_of_being_dropped():
     ch = Chan(cfgmod.CHANNEL_NAME)
     g = Guild(ch)
@@ -86,6 +119,7 @@ async def test_large_config_is_saved_as_a_file_instead_of_being_dropped():
            "ids": list(range(1, 500)), "name": "বাংলা ✓"}
     assert len(json.dumps(big, ensure_ascii=False)) > cfgmod.MAX_INLINE
     assert await fresh().set_config(g, big) is True
+    assert len(ch.msgs) == 1
     assert ch.msgs[-1].attachments and ch.msgs[-1].attachments[0].filename == cfgmod.CONFIG_FILE
     restart()
     assert await fresh().get_config(g) == big                           # read back from the attachment, Bengali intact

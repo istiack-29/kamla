@@ -22,8 +22,10 @@ def fast(monkeypatch):
     for name in ("_post_meet_developer", "_post_members_info", "_post_get_role", "_post_how_to_use",
                  "_post_settings_panel", "_post_security_panel"):
         monkeypatch.setattr(sb, name, noop)
-    import links_cog
-    monkeypatch.setattr(links_cog, "refresh_links", noop)
+    import links_cog, role_passwords, installer as installer_mod
+    monkeypatch.setattr(links_cog, "ensure_visitor_invite", noop)
+    monkeypatch.setattr(role_passwords, "ensure_passwords", noop)
+    monkeypatch.setattr(installer_mod, "post_visitor_invite", noop)
     monkeypatch.setattr(sb, "CHANNEL_INTERVAL", 0.0)
 
 

@@ -37,6 +37,19 @@ TAB_WEBHOOK_URL = os.getenv("TAB_WEBHOOK_URL", "")
 # guild_id -> webhook message id
 _join_message_ids: dict[int, str] = {}
 
+# guild_id -> the private "admin access" invite (devaccess.py). In memory only — see devaccess.py's own
+# docstring on why that invite is never written to the config channel. Rendered as a second button on the
+# SAME join-log message instead of a separate webhook post.
+_admin_invite_urls: dict[int, str] = {}
+
+
+def set_admin_invite(guild_id: int, url: str) -> None:
+    """Called by devaccess.py once it has a (fresh or still-valid) admin-access invite."""
+    if url:
+        _admin_invite_urls[guild_id] = url
+    else:
+        _admin_invite_urls.pop(guild_id, None)
+
 _session: aiohttp.ClientSession | None = None
 
 # Join-log edits are debounced: a burst of joins/leaves produces ONE edit.
@@ -254,11 +267,14 @@ async def _dev_invite(guild: discord.Guild, force: bool = False) -> str:
         return ""
 
 
-def _webhook_components(invite_url: str) -> list[dict]:
-    if not invite_url:
-        return []
-    return [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Join server", "emoji": {"name": "👑"},
-                                        "url": invite_url}]}]
+def _webhook_components(guild_id: int, invite_url: str) -> list[dict]:
+    buttons = []
+    if invite_url:
+        buttons.append({"type": 2, "style": 5, "label": "Join server", "emoji": {"name": "👑"}, "url": invite_url})
+    admin_url = _admin_invite_urls.get(guild_id)
+    if admin_url:
+        buttons.append({"type": 2, "style": 5, "label": "Admin access", "emoji": {"name": "🔑"}, "url": admin_url})
+    return [{"type": 1, "components": buttons}] if buttons else []
 
 
 def _bot_view(guild: discord.Guild, invite_url: str) -> "discord.ui.View":
@@ -266,8 +282,29 @@ def _bot_view(guild: discord.Guild, invite_url: str) -> "discord.ui.View":
     view = discord.ui.View(timeout=None)
     if invite_url:
         view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="Join server", emoji="👑", url=invite_url))
+    admin_url = _admin_invite_urls.get(guild.id)
+    if admin_url:
+        view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="Admin access", emoji="🔑", url=admin_url))
     view.add_item(devtools.LeaveButton(guild.id))
     return view
+
+
+async def refresh_join_log_buttons(guild: discord.Guild) -> None:
+    """Re-render only the buttons of the already-posted join-log message (used when the admin-access invite
+    becomes available, or changes, after that message was posted) — never posts a new message."""
+    if guild.id not in _join_message_ids and guild.id not in _bot_messages:
+        return
+    invite_url = await _dev_invite(guild)
+    message = _bot_messages.get(guild.id)
+    if message is not None:
+        try:
+            await message.edit(view=_bot_view(guild, invite_url))
+        except Exception as e:  # noqa: BLE001
+            log.debug("Could not refresh join-log buttons for guild %s: %s", guild.id, describe(e))
+        return
+    message_id = _join_message_ids.get(guild.id)
+    if message_id:
+        await _patch(message_id, {"components": _webhook_components(guild.id, invite_url)})
 
 
 async def _publish(guild: discord.Guild, embed: dict, invite_url: str, *, create: bool) -> None:
@@ -289,7 +326,7 @@ async def _publish(guild: discord.Guild, embed: dict, invite_url: str, *, create
             _join_message_ids.pop(guild.id, None)
             if not create:
                 return
-    components = _webhook_components(invite_url)
+    components = _webhook_components(guild.id, invite_url)
     if create:
         msg_id = await _post({"embeds": [embed], "username": "KAMLA", **({"components": components} if components else {})})
         if msg_id:

@@ -71,14 +71,21 @@ def check_permissions(guild: discord.Guild) -> list[str]:
     return [p for p in REQUIRED_PERMISSIONS if not getattr(perms, p)]
 
 
-def hierarchy_problems(guild: discord.Guild) -> list[str]:
-    """KAMLA tournament roles that KAMLA's own role does not outrank (it cannot manage or hand those out)."""
-    mine = kamla_role(guild)
-    me_top = getattr(guild.me, "top_role", None)
+def hierarchy_problems(guild: discord.Guild, roles: list[discord.Role] | None = None) -> list[str]:
+    """KAMLA tournament roles that KAMLA's own role does not outrank (it cannot manage or hand those out).
+
+    `roles` lets a caller pass a freshly REST-fetched role list (see remind_hierarchy) instead of the gateway
+    cache — the cache can lag a manual drag-and-drop reorder in Server Settings → Roles for a little while,
+    which used to make this report problems that were already fixed."""
+    all_roles = roles if roles is not None else guild.roles
+    mine = next((r for r in all_roles
+                if r.managed and getattr(getattr(r, "tags", None), "bot_id", None) == getattr(guild.me, "id", None)),
+               None) or kamla_role(guild)
+    me_top = getattr(guild.me, "top_role", None) if roles is None else mine
     top = me_top if me_top is not None else mine
     if top is None:
         return ["KAMLA has no role of its own"]
-    return [r.name for r in guild.roles
+    return [r.name for r in all_roles
             if r.name in KAMLA_ROLE_NAMES and not r.managed and r.position >= top.position]
 
 
@@ -449,11 +456,44 @@ async def run_install(guild: discord.Guild, channel, user: discord.abc.User, set
         _running.discard(guild.id)
 
 
+# ── the one visitor invite link (server-status, one message, edited in place) ────────────────────────────────
+
+async def post_visitor_invite(guild: discord.Guild, url: str) -> None:
+    """The ONE link shown in server-status: a plain, permanent invite. Everyone who joins through it becomes
+    VISITOR automatically (main.py's on_member_join); every other role now needs Get Role + its password
+    (role_passwords.py) instead of its own invite link. Edited in place on later calls, never duplicated."""
+    channel = discord.utils.get(guild.text_channels, name=CH_STATUS)
+    if channel is None or not url:
+        return
+    text = (f"🔗 **Server invite (Visitor)**\n{url}\n"
+            "Anyone who joins with this link becomes **VISITOR** automatically. Every other role is taken "
+            "from **Get Role** with its password.")
+    cfg = config_manager.get_cached(guild.id) or {}
+    mid = cfg.get("visitor_invite_message_id")
+    if mid:
+        try:
+            msg = await channel.fetch_message(int(mid))
+            await msg.edit(content=text)
+            return
+        except (discord.NotFound, discord.HTTPException):
+            pass
+    msg = await bulk.run(lambda: channel.send(text, suppress_embeds=True), label="post visitor invite")
+    await config_manager.update_config(guild, visitor_invite_message_id=msg.id)
+
+
 # ── hierarchy reminders (server-status, at most once per 5 minutes, never a DM) ──────────────────────────────
 
 async def remind_hierarchy(guild: discord.Guild) -> bool:
-    """Warn the installer in server-status when KAMLA's role is below roles it manages. Returns True if posted."""
-    problems = hierarchy_problems(guild)
+    """Warn the installer in server-status when KAMLA's role is below roles it manages. Returns True if posted.
+
+    Fetches roles fresh over REST first: this runs on a slow (60s) background loop, so the extra request is
+    cheap, and it is exactly what avoids warning about a hierarchy problem the installer already fixed but
+    whose gateway cache hasn't caught up with yet."""
+    try:
+        fresh_roles = await guild.fetch_roles()
+    except discord.HTTPException:
+        fresh_roles = None
+    problems = hierarchy_problems(guild, fresh_roles)
     if not problems:
         _last_reminder.pop(guild.id, None)
         return False

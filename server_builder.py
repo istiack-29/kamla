@@ -14,7 +14,7 @@ from naming import (
     CAT_ORGCOM, CAT_GA, CAT_PLAY, CAT_INFO, CAT_SECURITY, CH_SECURITY, CH_SETTINGS, CH_ORG, CH_DOCUMENT, VC_ORG,
     VC_CONTROL, CH_GA_TEXT, CH_MOTION, CH_ANNOUNCEMENT, CH_BREAK, CH_MATCHUP, CH_BALLOT, CH_POLL, CH_YES_NO, VC_GA,
     VC_CLASH, CH_TTT, CH_RPS, CH_TOSS, CH_SCHEDULE, CH_FORMS, CH_DEBATER_BRIEF, CH_JUDGE_BRIEF, CH_EQUITY_BRIEF,
-    CH_TIMER, VC_DEBATE, VC_ADJ, CH_DEVELOPERS, CH_MEMBERS, CH_GET_ROLE, CH_HOW_TO, CH_LINKS, ROOM_CATEGORY_RE,
+    CH_TIMER, VC_DEBATE, VC_ADJ, CH_DEVELOPERS, CH_MEMBERS, CH_GET_ROLE, CH_HOW_TO, ROOM_CATEGORY_RE,
     AP_PREP, BP_PREP, prep_name, room_category,
 )
 
@@ -64,7 +64,7 @@ ORG_ACCESS_ROLES = ["ORG", "CAP", "TABBY", "EQUITY", "INVITED ADJUDICATOR"]
 
 PROTECTED_CATEGORIES = {CAT_ORGCOM, CAT_GA, CAT_PLAY, CAT_INFO, CAT_SECURITY}
 
-PROTECTED_TOP_LEVEL_CHANNELS = {CH_DEVELOPERS, CH_MEMBERS, CH_GET_ROLE, CH_HOW_TO, CH_LINKS}
+PROTECTED_TOP_LEVEL_CHANNELS = {CH_DEVELOPERS, CH_MEMBERS, CH_GET_ROLE, CH_HOW_TO}
 
 CATEGORY_CHANNEL_STRUCTURE: dict[str, dict] = {
     CAT_ORGCOM: {
@@ -118,7 +118,7 @@ def _role_ow(admin: bool = False, view: bool = True, send: bool = True) -> disco
 DISCORD_MAX_CHANNELS = 500
 DISCORD_MAX_CATEGORIES = 50
 
-TOP_LEVEL_CHANNELS = [CH_DEVELOPERS, CH_MEMBERS, CH_GET_ROLE, CH_HOW_TO, CH_LINKS]
+TOP_LEVEL_CHANNELS = [CH_DEVELOPERS, CH_MEMBERS, CH_GET_ROLE, CH_HOW_TO]
 INFO_CHANNELS = [CH_SCHEDULE, CH_FORMS, CH_DEBATER_BRIEF, CH_JUDGE_BRIEF, CH_EQUITY_BRIEF]
 GA_ANNOUNCE_CHANNELS = [CH_MOTION, CH_ANNOUNCEMENT, CH_BREAK, CH_MATCHUP, CH_BALLOT, CH_POLL, CH_YES_NO]
 # Channels KAMLA creates before /st runs (the installer's two management channels).
@@ -552,18 +552,6 @@ def _build_settings_overwrites(guild, roles):
     return ow
 
 
-def _build_links_overwrites(guild, roles):
-    """The role-invite links grant roles, so only the organiser roles can see them; nobody posts there."""
-    ow = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=False, send_messages=False),
-        guild.me: _bot_ow(guild),
-    }
-    for rn in ADMIN_ROLE_NAMES:
-        if rn in roles:
-            ow[roles[rn]] = discord.PermissionOverwrite(view_channel=True, read_message_history=True, send_messages=False)
-    return ow
-
-
 def _build_all_role_overwrites(guild, roles, send=True):
     ow = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False),
@@ -765,11 +753,9 @@ async def _build_server_inner(
 
     await _tell(progress, "Creating core channels…")
     pub_ow = _build_public_overwrites(guild)
-    links_ow = _build_links_overwrites(guild, roles)
     top = {}
     for name in TOP_LEVEL_CHANNELS:
-        ow = links_ow if name == CH_LINKS else pub_ow
-        top[name] = await _step(report, f"#{name}", lambda n=name, o=ow: _ensure_text(guild, n, None, o, report))
+        top[name] = await _step(report, f"#{name}", lambda n=name, o=pub_ow: _ensure_text(guild, n, None, o, report))
         await _progress(guild, report, "structure")
 
     orgcom_ow = _build_orgcom_overwrites(guild, roles)
@@ -833,12 +819,17 @@ async def _build_server_inner(
     await _progress(guild, report, "permissions")
     await enforce_thread_lock(guild, report)
 
-    # Role-invite links (🔗︱links). Needs Create Invite + Manage Roles; a failure is reported, not hidden.
-    async def post_links():
-        from links_cog import refresh_links
-        await refresh_links(guild, installer_id=creator_id)
-    if top.get(CH_LINKS):
-        await _step(report, "role invite links", post_links)
+    # Role passwords (kamla-config, hidden) + the one VISITOR invite link (server-status). Needs Create Invite;
+    # a failure is reported, not hidden.
+    async def post_role_access():
+        import role_passwords
+        from links_cog import ensure_visitor_invite
+        import installer as installer_mod
+        await role_passwords.ensure_passwords(guild)
+        url = await ensure_visitor_invite(guild)
+        if url:
+            await installer_mod.post_visitor_invite(guild, url)
+    await _step(report, "role passwords and visitor invite", post_role_access)
 
     if not report.ok:
         raise BuildIncomplete(report)
@@ -1208,8 +1199,7 @@ async def _restore_top_level_channel(guild: discord.Guild, ch_name: str) -> None
         return  # already back
 
     roles = {r.name: r for r in guild.roles}
-    pub_ow = with_thread_lock(guild, _build_links_overwrites(guild, roles) if ch_name == CH_LINKS
-                              else _build_public_overwrites(guild))
+    pub_ow = with_thread_lock(guild, _build_public_overwrites(guild))
     try:
         await _pace(guild)
         new_ch = await bulk.run(lambda: guild.create_text_channel(ch_name, overwrites=pub_ow),
@@ -1228,12 +1218,6 @@ async def _restore_top_level_channel(guild: discord.Guild, ch_name: str) -> None
         await _post_get_role(guild)
     elif ch_name == CH_HOW_TO:
         await _post_how_to_use(guild)
-    elif ch_name == CH_LINKS:
-        try:
-            from links_cog import refresh_links
-            await refresh_links(guild)
-        except Exception as e:  # noqa: BLE001
-            log.warning("Could not refill the links channel after restoring it: %s", describe(e))
 
 
 async def _restore_single_channel(

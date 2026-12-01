@@ -30,7 +30,7 @@ def env(monkeypatch):
     monkeypatch.setattr(sec, "notify", fast)
     monkeypatch.setattr(sec, "config_manager", cfg)
     monkeypatch.setattr(sec, "PANEL_DEBOUNCE", 0.0)
-    sec._strikes.clear(); sec._kick_times.clear(); members_cog._recent.clear()
+    sec._kick_times.clear(); members_cog._recent.clear()
     return cfg
 
 
@@ -278,46 +278,35 @@ async def say(cog, g, author):
     return m
 
 
-def test_the_panel_is_a_prominent_warning_with_mentions_and_a_live_counter():
+def test_the_panel_is_a_prominent_warning_with_only_a_removed_counter():
     g = SecGuild()
-    g.roles.append(FakeRole("ORG", position=3))
-    e = sec.build_security_embed(g, {"security": {"kicks": 3, "deleted": 12, "alerts": 1}})
+    e = sec.build_security_embed(g, {"security": {"kicks": 3}})
     assert "DO NOT USE" in e.title and "DO NOT WRITE" in e.description and e.color == discord.Color.red()
     by = {f.name: f.value for f in e.fields}
-    assert by["🦵 Removed"] == "**3**" and by["🗑️ Messages deleted"] == "**12**" and by["🔔 Alerts"] == "**1**"
-    assert f"<@{g.owner_id}>" in by["Report / questions"] and "ORG" in str(g.roles[-1].name)
-    assert "deleted" in by["What happens if you post here"] and "removed from the server" in by[
-        "What happens if you post here"]
+    assert by == {"🦵 Removed": "**3**"}                                 # just the one counter — no other alert text
 
 
-async def test_a_person_is_warned_first_then_removed_on_the_second_message_same_as_a_bot(env):
+async def test_a_person_is_kicked_instantly_on_the_first_message_same_as_a_bot(env):
     g = SecGuild()
     cog = sec.SecurityCog(bot())
     human = Bot_(13, g)
     human.bot = False
     m1 = await say(cog, g, human)
     m1.delete.assert_awaited_once()
-    assert not human.kicked and sec.counters(env.data[g.id])["kicks"] == 0 and sec.counters(env.data[g.id])["deleted"] == 1
-    m2 = await say(cog, g, human)
-    m2.delete.assert_awaited_once()
-    assert human.kicked and sec.counters(env.data[g.id])["kicks"] == 1 and sec.counters(env.data[g.id])["deleted"] == 2
-    # Both the warning and the kick alert show the running total removed through the trap channel.
-    totals = [f.value for m in g.sec.messages if m.embed is not None for f in m.embed.fields if "Total removed" in f.name]
-    assert totals == ["**0**", "**1**"]
+    assert human.kicked and sec.counters(env.data[g.id])["kicks"] == 1
+    assert g.sec.messages == []                                          # no alert, no warning — nothing is posted
 
 
-async def test_a_bot_is_warned_first_then_removed_on_the_second_message(env):
+async def test_a_bot_is_kicked_instantly_on_the_first_message_too(env):
     g = SecGuild()
     cog = sec.SecurityCog(bot())
     rogue = Bot_(500, g)
     await say(cog, g, rogue)
-    assert not rogue.kicked and sec.counters(env.data[g.id])["kicks"] == 0
-    await say(cog, g, rogue)
     assert rogue.kicked and sec.counters(env.data[g.id])["kicks"] == 1
-    assert any(m.embed is not None and "REMOVED" in m.embed.title for m in g.sec.messages)
+    assert g.sec.messages == []
 
 
-async def test_safeguards_allowlist_owner_higher_role_and_missing_permission(env):
+async def test_safeguards_allowlist_owner_and_higher_role_are_never_kicked(env):
     g = SecGuild()
     cog = sec.SecurityCog(bot())
     env.data[g.id] = {"security_allowlist": ["501"]}
@@ -325,12 +314,13 @@ async def test_safeguards_allowlist_owner_higher_role_and_missing_permission(env
     above = Bot_(502, g, position=60)                                  # ranked above KAMLA
     owner_bot = Bot_(g.owner_id, g)
     for b in (trusted, above, owner_bot):
-        await say(cog, g, b); await say(cog, g, b)
+        await say(cog, g, b)
         assert not b.kicked
-    assert sec.counters(env.data[g.id])["alerts"] >= 2                 # un-kickable ones raise an alert for the organisers
-    g.me.guild_permissions = discord.Permissions(view_channel=True)
+    assert sec.counters(env.data[g.id])["kicks"] == 0
+    assert g.sec.messages == []                                        # un-kickable is quiet too, no exception
+    g.me.guild_permissions = discord.Permissions(view_channel=True)      # KAMLA lacks Kick Members
     nokick = Bot_(503, g)
-    await say(cog, g, nokick); await say(cog, g, nokick)
+    await say(cog, g, nokick)
     assert not nokick.kicked
 
 
@@ -339,21 +329,25 @@ async def test_kick_circuit_breaker_stops_accidental_mass_moderation(env):
     cog = sec.SecurityCog(bot())
     bots = [Bot_(600 + i, g) for i in range(6)]
     for b in bots:
-        await say(cog, g, b); await say(cog, g, b)
+        await say(cog, g, b)                                           # one message each — kick is instant now
     assert sum(b.kicked for b in bots) == sec.MAX_KICKS == 3
     assert sec.counters(env.data[g.id])["kicks"] == 3
 
 
-async def test_strikes_expire(env, monkeypatch):
+async def test_circuit_breaker_window_clears_so_a_later_burst_can_kick_again(env, monkeypatch):
     g = SecGuild()
     t = {"now": 0.0}
     monkeypatch.setattr(sec, "_clock", lambda: t["now"])
     cog = sec.SecurityCog(bot())
-    b = Bot_(700, g)
-    await say(cog, g, b)
-    t["now"] += sec.STRIKE_WINDOW + 1                                   # the first message is long forgotten
-    await say(cog, g, b)
-    assert not b.kicked
+    for b in [Bot_(700 + i, g) for i in range(sec.MAX_KICKS)]:
+        await say(cog, g, b)
+    blocked = Bot_(800, g)
+    await say(cog, g, blocked)
+    assert not blocked.kicked                                           # the window's quota is already used up
+    t["now"] += sec.STRIKE_WINDOW + 1                                   # the old kicks are long forgotten
+    later = Bot_(801, g)
+    await say(cog, g, later)
+    assert later.kicked
 
 
 async def test_kamlas_own_messages_in_the_security_channel_are_kept(env):
@@ -367,8 +361,8 @@ async def test_counters_are_persisted_and_the_panel_embed_is_refreshed(env):
     g = SecGuild()
     panel = await sec.post_security_panel(g.sec)
     assert env.data[g.id]["security"]["message_id"] == panel.id
-    await sec._bump(g, kicks=2, deleted=5)
+    await sec._bump(g, kicks=2)
     await asyncio.sleep(0.05)
     assert env.data[g.id]["security"]["kicks"] == 2                      # stored in the config: survives restarts
     shown = {f.name: f.value for f in panel.embed.fields}
-    assert shown["🦵 Removed"] == "**2**" and shown["🗑️ Messages deleted"] == "**5**"
+    assert shown["🦵 Removed"] == "**2**"

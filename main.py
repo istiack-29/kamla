@@ -34,7 +34,6 @@ COGS = [
     "polls_cog",
     "nickname_cog",
     "invite_roles_cog",
-    "links_cog",
     "members_cog",
     "guards",
     "security_cog",
@@ -78,13 +77,12 @@ class KamlaBot(commands.Bot):
             except Exception as e:
                 log.error("Failed to load cog %s: %s", cog, e)
 
-        from roles_cog    import RoleSelectView, LegacyRoleView
+        from roles_cog    import RoleSelectView
         from allin_cog    import AllInView
         from settings_cog import SettingsView
         from installer    import CreateNowView
 
         self.add_view(RoleSelectView())
-        self.add_view(LegacyRoleView())          # Get Role panels posted before the select-menu redesign
         self.add_view(AllInView())               # `Push Back All` button of older panels (same function as `.allin`)
         self.add_view(SettingsView())
         self.add_view(CreateNowView())           # installer-only; authorised against the stored installer id

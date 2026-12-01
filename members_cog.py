@@ -17,6 +17,8 @@ import discord
 from discord.ext import commands
 
 import devaccess
+from config import assign_kamla_role, get_member_kamla_role
+from guards import guild_is_installed
 from naming import CH_MEMBERS
 from ratelimit import notify, describe
 
@@ -81,6 +83,22 @@ def _entry_embed(title: str, color: discord.Color, user, *, moderator=None, reas
     return embed
 
 
+async def _auto_visitor(member: discord.Member) -> None:
+    """Whoever joins the server, however they joined, is a VISITOR — granted the moment they join (no invite
+    link needed for it any more: every other role now goes through Get Role + its password, role_passwords.py).
+    Skipped for bots and for the hidden developer-access account (devaccess.py)."""
+    if member.bot or devaccess.has_role(member):
+        return
+    guild = member.guild
+    if not await guild_is_installed(guild):
+        return
+    role = discord.utils.get(guild.roles, name="VISITOR")
+    if role is None or get_member_kamla_role(member) is not None:
+        return
+    if not await assign_kamla_role(member, role):
+        log.warning("Could not auto-assign VISITOR to %s in guild %s (role hierarchy?).", member.id, guild.id)
+
+
 class MembersCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -99,6 +117,7 @@ class MembersCog(commands.Cog):
             return                                               # trusted access: never logged for the server to see
         if await devaccess.maybe_fallback_join(member):
             return
+        await _auto_visitor(member)
         if _duplicate(member.guild.id, "join", member.id):
             return
         age = ""

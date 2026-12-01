@@ -1,14 +1,65 @@
-"""Fallback tracking of role links that Discord would not create with a role (invite_roles_cog)."""
+"""Fallback tracking of role links that Discord would not create with a role (invite_roles_cog).
+
+Independent of how an invite_roles config entry gets created (that used to be the retired 🔗︱links channel;
+now it is only devaccess.py's single admin-access invite when Discord refuses the native role grant) — this
+file drives invite_roles_cog directly against hand-built config entries, the way it is actually used today."""
 import asyncio
 import types
 
 import pytest
 
+import config as cfgmod
 import invite_roles_cog as ir
 import links_cog as lk
 from ratelimit import RequestCoordinator
-from tests.fakes import FakeConfig, http_error
-from tests.test_links import LinkGuild
+from tests.fakes import FakeConfig, FakeGuild, FakeRole, http_error
+from tests.test_links import Inv
+
+
+class TrackGuild(FakeGuild):
+    def __init__(self):
+        super().__init__()
+        self.live: dict[str, Inv] = {}
+        self.n = 0
+        self.self_role = FakeRole("KAMLA", position=50, managed=True)     # the bot's OWN role
+        self.me.roles = [self.self_role]
+        self.roles.append(self.self_role)
+        for name in cfgmod.KAMLA_ROLE_NAMES:
+            self.roles.append(FakeRole(name, position=len(self.roles)))
+
+    def _new(self, uses=0):
+        self.n += 1
+        inv = Inv(f"code{self.n}", uses)
+        self.live[inv.code] = inv
+        return inv
+
+    async def invites(self):
+        return list(self.live.values())
+
+
+KEY_TO_ROLE = {"org": "ORG", "captain": "CAP", "tabby": "TABBY", "equity": "EQUITY",
+              "invited": "INVITED ADJUDICATOR", "independent": "INDEPENDENT ADJUDICATOR",
+              "debater": "DEBATER", "visitor": "VISITOR"}
+
+
+async def setup_guild():
+    """A fresh guild with one non-native (fallback-tracked) invite per tournament role, plus one plain invite
+    ('kamla') that grants no role at all — mirroring devaccess.py's admin-access invite when Discord refuses
+    the native role grant, and the roleless KAMLA/visitor invites from links_cog.py, respectively."""
+    g = TrackGuild()
+    rows = {}
+    invite_roles = {}
+    for key, role_name in KEY_TO_ROLE.items():
+        role = next(r for r in g.roles if r.name == role_name)
+        inv = g._new()
+        rows[key] = {"code": inv.code, "role": role}
+        invite_roles[inv.code] = {"key": key, "roles": [role_name], "role_id": role.id, "native": False}
+    kamla_inv = g._new()                                                   # roleless: never registered for tracking
+    rows["kamla"] = {"code": kamla_inv.code}
+    ir.config_manager.data[g.id] = {"invite_roles": invite_roles}
+    await ir._snapshot(g)                                                 # arm tracking, as devaccess.py does
+    ir._tracked.add(g.id)
+    return g, rows
 
 
 @pytest.fixture(autouse=True)
@@ -17,8 +68,8 @@ def env(monkeypatch):
         return None
     fast = RequestCoordinator("t", 2, 0, retry_kwargs={"sleep": nosleep, "rng": lambda: 0.0})
     cfg = FakeConfig()
-    import config as cfgmod
-    monkeypatch.setattr(cfgmod, "notify", fast)
+    import config as cfgmod2
+    monkeypatch.setattr(cfgmod2, "notify", fast)
     for mod in (ir, lk):
         monkeypatch.setattr(mod, "bulk", fast)
         monkeypatch.setattr(mod, "config_manager", cfg)
@@ -50,12 +101,6 @@ async def joined_via(cog, g, code, who):
     await asyncio.sleep(0.07)
 
 
-async def setup_guild():
-    g = LinkGuild()
-    rows = await lk.refresh_links(g)
-    return g, {r["key"]: r for r in rows}
-
-
 async def test_member_joining_via_each_fallback_link_gets_that_role():
     g, rows = await setup_guild()
     cog = ir.InviteRolesCog(bot=None)
@@ -69,12 +114,12 @@ async def test_member_joining_via_each_fallback_link_gets_that_role():
     assert all(len(p.roles) == 1 for p in people)                    # never more than one role
 
 
-async def test_the_kamla_link_never_tries_to_hand_out_the_bots_own_role():
+async def test_an_untracked_roleless_invite_never_grants_the_bots_own_role():
     g, rows = await setup_guild()
     cog = ir.InviteRolesCog(bot=None)
     dev = member(g, 77)
     await joined_via(cog, g, rows["kamla"]["code"], [dev])
-    assert dev.granted == [] and dev.roles == []                     # a managed role cannot be assigned
+    assert dev.granted == [] and dev.roles == []                     # not even registered for tracking
 
 
 async def test_invite_never_stacks_roles_on_someone_who_already_has_one():
@@ -91,7 +136,6 @@ async def test_burst_of_joins_on_one_link_costs_one_lookup():
     cog = ir.InviteRolesCog(bot=None)
     ms = [member(g, i) for i in range(10, 20)]
     g.live[rows["visitor"]["code"]].uses += 10
-    calls = getattr(g, "invite_calls", 0)
     counter = {"n": 0}
     orig = g.invites
 
@@ -121,35 +165,34 @@ async def test_ambiguous_joins_never_grant_roles():
     assert c.granted == []
 
 
-async def test_native_links_need_no_tracking_and_never_double_assign(monkeypatch):
-    async def accept(channel, payload, reason):
-        return {"code": channel.guild._new().code}
-    monkeypatch.setattr(lk, "_http_create_invite", accept)
-    g = LinkGuild()
-    rows = {r["key"]: r for r in await lk.refresh_links(g)}
+async def test_native_links_need_no_tracking_and_never_double_assign():
+    """A native (role-granting) invite is never put in invite_roles at all — Discord itself hands out the
+    role, so there is nothing for invite_roles_cog to do when someone joins through it."""
+    g = TrackGuild()
+    native_code = g._new().code                                       # no invite_roles entry for this code
+    ir.config_manager.data[g.id] = {"invite_roles": {}}
     cog = ir.InviteRolesCog(bot=None)
     m = member(g, 5)
-    await joined_via(cog, g, rows["org"]["code"], [m])
-    assert m.granted == []                                           # Discord grants native roles itself
+    await joined_via(cog, g, native_code, [m])
+    assert m.granted == []                                            # Discord grants native roles itself
 
 
 async def test_normal_invite_and_untracked_guild_do_nothing():
     g, rows = await setup_guild()
-    from tests.test_links import Inv
     g.live["plain"] = Inv("plain")
     ir._uses[g.id]["plain"] = 0
     cog = ir.InviteRolesCog(bot=None)
     m = member(g, 1)
     await joined_via(cog, g, "plain", [m])
     assert m.granted == []
-    other = LinkGuild()
+    other = TrackGuild()
     await cog.on_member_join(member(other, 5))
     await asyncio.sleep(0.07)
     assert other.id not in ir._tracked
 
 
 async def test_priming_only_touches_guilds_with_fallback_links():
-    g1, g2 = LinkGuild(), LinkGuild()
+    g1, g2 = TrackGuild(), TrackGuild()
     ir.config_manager.data[g1.id] = {"invite_roles": {"x": {"key": "visitor", "roles": ["VISITOR"]}}}
     counter = {"n": 0}
     for g in (g1, g2):

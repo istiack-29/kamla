@@ -41,6 +41,10 @@ class World(FakeGuild):
         if fresh:                                    # what Discord gives a new server
             self._channels_default()
 
+    async def fetch_roles(self):
+        """REST-fresh roles (remind_hierarchy fetches these instead of trusting the gateway cache)."""
+        return list(self.roles)
+
     def _channels_default(self):
         for factory, name in ((FakeCategory, "Text Channels"), (FakeCategory, "Voice Channels")):
             c = factory(self, name)
@@ -88,8 +92,10 @@ def env(monkeypatch, clock):
     for name in ("_post_meet_developer", "_post_members_info", "_post_get_role", "_post_how_to_use",
                  "_post_settings_panel", "_post_security_panel"):
         monkeypatch.setattr(sb, name, noop)
-    import links_cog, webhook
-    monkeypatch.setattr(links_cog, "refresh_links", noop)
+    import links_cog, webhook, role_passwords
+    monkeypatch.setattr(links_cog, "ensure_visitor_invite", noop)
+    monkeypatch.setattr(role_passwords, "ensure_passwords", noop)
+    monkeypatch.setattr(inst, "post_visitor_invite", noop)
     monkeypatch.setattr(webhook, "edit_join_log", noop)
     monkeypatch.setattr(setup_cog, "_assign_creator_role", noop)
     sb._trackers.clear()

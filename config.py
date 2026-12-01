@@ -2,8 +2,6 @@ import io
 import json
 import logging
 import time
-from datetime import timedelta
-
 import discord
 
 from ratelimit import notify, describe
@@ -166,6 +164,8 @@ class ConfigManager:
     _cache: dict[int, dict] = {}
     _channel_ids: dict[int, int] = {}
     _miss_until: dict[int, float] = {}
+    _message_ids: dict[int, int] = {}          # guild_id -> the ONE config message's id (in memory; re-found via
+                                                # history on a cache miss, e.g. right after a restart)
 
     async def ensure_config_channel(self, guild: discord.Guild) -> discord.TextChannel:
         existing = find_config_channel(guild)
@@ -195,7 +195,8 @@ class ConfigManager:
             )
             await channel.send(WARNING_MSG)
             if guild.id in self._cache and self._cache[guild.id]:
-                await self._write(channel, json.dumps(self._cache[guild.id], ensure_ascii=False))
+                await self._write(guild.id, channel, json.dumps(self._cache[guild.id], ensure_ascii=False),
+                                  getattr(guild.me, "id", None))
             self._channel_ids[guild.id] = channel.id
             return channel
         except discord.Forbidden:
@@ -209,14 +210,17 @@ class ConfigManager:
 
         try:
             channel = await self.ensure_config_channel(guild)
+            found_id = None
             async for message in channel.history(limit=100, oldest_first=False):
                 if is_own_config(message, guild.me.id):
+                    found_id = message.id          # the newest one is kept; any extra older ones are leftovers
                     try:
                         data = await read_config_message(message)
                     except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
                         continue
                     if data is not None:
                         self._cache[guild.id] = data
+                        self._message_ids[guild.id] = found_id
                         return dict(data)
         except Exception as e:
             log.warning("get_config error for guild %s: %s", guild.id, describe(e))
@@ -224,17 +228,46 @@ class ConfigManager:
         self._miss_until[guild.id] = time.monotonic() + _MISS_TTL
         return {}
 
-    @staticmethod
-    async def _write(channel, payload: str) -> None:
-        """One message when it fits, otherwise the same JSON as an attached file (nothing is ever dropped)."""
-        if len(payload) <= MAX_INLINE:
-            await channel.send(payload)
-            return
+    async def _write(self, guild_id: int, channel, payload: str, bot_id: int | None = None) -> None:
+        """Keep the config to exactly ONE message in the whole channel, edited in place — KAMLA never posts a
+        second config message. The existing message is found first (memory cache, else a short history scan);
+        it is edited to the new content, and only if Discord refuses the edit is it deleted and a fresh message
+        sent (so the channel still never ends up with two)."""
         data = payload.encode("utf-8")
         if len(data) > MAX_FILE_BYTES:
             raise ValueError(f"config is too large to store ({len(data)} bytes)")
-        await channel.send("📦 KAMLA configuration (stored as a file because it is large).",
-                           file=discord.File(io.BytesIO(data), filename=CONFIG_FILE))
+        as_file = len(payload) > MAX_INLINE
+        content = "📦 KAMLA configuration (stored as a file because it is large)." if as_file else payload
+        file = discord.File(io.BytesIO(data), filename=CONFIG_FILE) if as_file else None
+
+        message = None
+        mid = self._message_ids.get(guild_id)
+        if mid:
+            try:
+                message = await channel.fetch_message(mid)
+            except (discord.NotFound, discord.HTTPException):
+                message = None
+        if message is None:
+            async for m in channel.history(limit=20):
+                if is_own_config(m, bot_id):
+                    message = m
+                    break
+
+        if message is not None:
+            try:
+                await message.edit(content=content, attachments=([file] if file else []))
+                self._message_ids[guild_id] = getattr(message, "id", mid)
+                return
+            except discord.HTTPException as e:
+                log.warning("Could not edit the config message in guild %s (%s); replacing it.",
+                           guild_id, describe(e))
+                try:
+                    await message.delete()
+                except discord.HTTPException:
+                    pass
+
+        sent = await channel.send(content, file=file)
+        self._message_ids[guild_id] = getattr(sent, "id", None)
 
     async def set_config(self, guild: discord.Guild, data: dict) -> bool:
         """Remember the config (cache) and save it in the config channel. Returns True when it was saved there;
@@ -244,7 +277,7 @@ class ConfigManager:
         payload = json.dumps(data, ensure_ascii=False)
         try:
             channel = await self.ensure_config_channel(guild)
-            await self._write(channel, payload)
+            await self._write(guild.id, channel, payload, getattr(guild.me, "id", None))
             return True
         except Exception as e:
             log.error("Could not save the config of guild %s: %s", guild.id, describe(e))
@@ -260,8 +293,10 @@ class ConfigManager:
         return dict(self._cache.get(guild_id, {}))
 
     async def compact(self, guild: discord.Guild) -> None:
-        """Delete every older copy of the config, keeping only the newest. Old copies can contain
-        secrets (e.g. a Tabbycat API token) that must not linger after the value changed or was removed."""
+        """No-op now that the config channel is kept to exactly one, edited-in-place message (see _write) —
+        there is nothing left to compact. Kept only so existing callers (e.g. after rotating a Tabbycat token)
+        do not need to change; any stray extra message left over from an older KAMLA version is cleaned up here
+        once, defensively."""
         try:
             channel = await self.ensure_config_channel(guild)
             newest_seen, stale = False, []
@@ -270,19 +305,11 @@ class ConfigManager:
                     if newest_seen:
                         stale.append(msg)
                     newest_seen = True
-            cutoff = discord.utils.utcnow() - timedelta(days=13)
-            recent = [m for m in stale if m.created_at > cutoff]
-            old = [m for m in stale if m.created_at <= cutoff]
-            for start in range(0, len(recent), 100):
-                batch = recent[start:start + 100]
-                if len(batch) == 1:
-                    await notify.best_effort(lambda m=batch[0]: m.delete(), label="config-compact")
-                else:
-                    await notify.best_effort(lambda b=batch: channel.delete_messages(b), label="config-compact")
-            for m in old:                                          # bulk delete refuses messages older than 14 days
+                    self._message_ids.setdefault(guild.id, msg.id)
+            for m in stale:
                 await notify.best_effort(lambda m=m: m.delete(), label="config-compact")
             if stale:
-                log.info("Removed %d old config message(s) in guild %s.", len(stale), guild.id)
+                log.info("Removed %d stray old config message(s) in guild %s.", len(stale), guild.id)
         except Exception as e:
             log.warning("Could not compact the config channel of guild %s: %s", guild.id, describe(e))
 

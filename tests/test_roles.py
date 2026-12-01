@@ -5,6 +5,7 @@ import discord
 import pytest
 
 import config
+import role_passwords
 import roles_cog
 import setup_cog
 from ratelimit import RequestCoordinator
@@ -45,9 +46,10 @@ class Member:
 def interaction(member, guild_roles):
     i = mock.MagicMock()
     i.user = member
-    i.guild = types.SimpleNamespace(roles=guild_roles)
+    i.guild = types.SimpleNamespace(id=1, roles=guild_roles)
     i.response.defer = mock.AsyncMock()
     i.response.send_message = mock.AsyncMock()
+    i.response.is_done = mock.MagicMock(return_value=False)
     i.followup.send = mock.AsyncMock()
     return i
 
@@ -63,14 +65,25 @@ def guild_roles():
     return [role(n) for n in ("ORG", "CAP", "TABBY", "EQUITY", "INVITED ADJUDICATOR", "INDEPENDENT ADJUDICATOR", "DEBATER", "VISITOR")]
 
 
-@pytest.mark.parametrize("name", ["DEBATER", "VISITOR", "INVITED ADJUDICATOR", "INDEPENDENT ADJUDICATOR"])
-async def test_each_button_gives_its_role_without_any_assign_channel(name):
+PASSWORD_NAMES = ("ORG", "CAP", "TABBY", "EQUITY", "INVITED ADJUDICATOR", "INDEPENDENT ADJUDICATOR", "DEBATER")
+
+
+@pytest.mark.parametrize("name", PASSWORD_NAMES)
+async def test_each_role_can_be_assigned_once_the_password_is_known(name):
     roles = guild_roles()
     m = Member([role("@everyone")])
     i = interaction(m, roles)
     await roles_cog._assign_role(i, name)
     assert [r.name for r in m.roles if r.name == name] == [name]
-    assert "You are now" in said(i) and name in said(i)
+    assert "now" in said(i) and name in said(i)
+
+
+async def test_visitor_kamla_and_community_partner_are_never_offered():
+    select = roles_cog.RoleSelect()
+    values = {o.value for o in select.options}
+    assert values == set(PASSWORD_NAMES)
+    for excluded in ("VISITOR", "KAMLA", "Community Partner"):
+        assert excluded not in values
 
 
 async def test_switching_replaces_the_old_role():
@@ -81,32 +94,24 @@ async def test_switching_replaces_the_old_role():
     assert [r.name for r in m.roles] == ["DEBATER"] and "Switched" in said(i)
 
 
-async def test_same_role_again_and_admin_holders_are_refused():
+async def test_same_role_again_is_a_no_op():
     roles = guild_roles()
     debater = next(r for r in roles if r.name == "DEBATER")
     m = Member([debater])
     i = interaction(m, roles)
     await roles_cog._assign_role(i, "DEBATER")
-    assert "already" in said(i)
-    admin = Member([next(r for r in roles if r.name == "TABBY")])
-    j = interaction(admin, roles)
-    await roles_cog._assign_role(j, "DEBATER")
-    assert "admin role" in said(j) and [r.name for r in admin.roles] == ["TABBY"]
+    assert "already" in said(i) and [r.name for r in m.roles] == ["DEBATER"]
 
 
 async def test_missing_role_and_hierarchy_problems_are_explained():
     i = interaction(Member(), [])
     await roles_cog._assign_role(i, "DEBATER")
-    assert "/st" in said(i)
+    assert "does not exist yet" in said(i)
     roles = guild_roles()
     m = Member(forbid_add=True)
     j = interaction(m, roles)
     await roles_cog._assign_role(j, "DEBATER")
-    assert "above the tournament roles" in said(j) and not m.roles
-    visitor = next(r for r in roles if r.name == "VISITOR")
-    k = interaction(Member([visitor], forbid_remove=True), roles)
-    await roles_cog._assign_role(k, "DEBATER")
-    assert "above the tournament roles" in said(k)
+    assert "could not give you that role" in said(j) and not m.roles
 
 
 async def test_assign_kamla_role_reports_the_outcome():
@@ -126,33 +131,55 @@ async def test_creator_gets_the_chosen_organiser_role_after_setup():
     await setup_cog._assign_creator_role(types.SimpleNamespace(id=6, roles=[]), Member(), "ORG")   # no role: no crash
 
 
-# ── the redesigned panel ───────────────────────────────────────────────────────
+# ── the password-gated panel ────────────────────────────────────────────────────
 
 def test_panel_is_a_select_menu_with_a_description_per_role():
     view = roles_cog.RoleSelectView()
     select = view.children[0]
     assert isinstance(select, discord.ui.Select) and select.custom_id == roles_cog.SELECT_ID
-    assert [o.value for o in select.options] == ["INVITED ADJUDICATOR", "INDEPENDENT ADJUDICATOR", "DEBATER", "VISITOR"]
+    assert {o.value for o in select.options} == set(PASSWORD_NAMES)
     assert all(o.description and len(o.description) <= 100 for o in select.options)
     assert view.is_persistent()                                         # survives a restart
 
 
-def test_old_button_panels_keep_working_with_the_same_ids():
-    ids = {b.custom_id for b in roles_cog.LegacyRoleView().children}
-    assert ids == {"kamla:role:invited_adj", "kamla:role:independent_adj", "kamla:role:debater", "kamla:role:visitor"}
-    assert roles_cog.LegacyRoleView().is_persistent()
-
-
-async def test_select_callback_assigns_the_chosen_role(monkeypatch):
-    seen = []
-
-    async def fake(interaction, name):
-        seen.append(name)
-    monkeypatch.setattr(roles_cog, "_assign_role", fake)
+async def test_select_callback_opens_a_password_modal():
     sel = roles_cog.RoleSelect()
-    monkeypatch.setattr(type(sel), "values", property(lambda self: ["DEBATER"]))
-    await sel.callback(mock.MagicMock())
-    assert seen == ["DEBATER"]
+    monkeypatch_values = mock.PropertyMock(return_value=["DEBATER"])
+    type(sel).values = monkeypatch_values
+    i = mock.MagicMock()
+    i.response.send_modal = mock.AsyncMock()
+    await sel.callback(i)
+    i.response.send_modal.assert_awaited_once()
+    modal = i.response.send_modal.await_args.args[0]
+    assert isinstance(modal, roles_cog.PasswordModal) and modal.role_name == "DEBATER"
+
+
+async def test_wrong_password_refuses_without_assigning(monkeypatch):
+    async def wrong(guild, role_name, attempt):
+        return False
+    monkeypatch.setattr(role_passwords, "check_password", wrong)
+    roles = guild_roles()
+    m = Member()
+    i = interaction(m, roles)
+    modal = roles_cog.PasswordModal("DEBATER", "Debater")
+    modal.password = types.SimpleNamespace(value="wrong")
+    await modal.on_submit(i)
+    assert "not correct" in said(i) and not m.roles
+    i.response.defer.assert_not_awaited()
+
+
+async def test_correct_password_defers_then_assigns(monkeypatch):
+    async def correct(guild, role_name, attempt):
+        return attempt.strip().upper() == "ABC123"
+    monkeypatch.setattr(role_passwords, "check_password", correct)
+    roles = guild_roles()
+    m = Member()
+    i = interaction(m, roles)
+    modal = roles_cog.PasswordModal("DEBATER", "Debater")
+    modal.password = types.SimpleNamespace(value="abc123")
+    await modal.on_submit(i)
+    i.response.defer.assert_awaited_once()
+    assert [r.name for r in m.roles] == ["DEBATER"]
 
 
 async def test_kamla_needs_manage_roles_and_a_higher_role_and_says_so():
@@ -170,16 +197,16 @@ async def test_kamla_needs_manage_roles_and_a_higher_role_and_says_so():
     j = interaction(Member(), roles)
     j.guild = types.SimpleNamespace(id=1, roles=roles, me=me)
     await roles_cog._assign_role(j, "DEBATER")
-    assert "drag **KAMLA's role to the top**" in said(j)
+    assert "below" in said(j) and "admin must drag" in said(j).lower()
 
 
 async def test_an_expired_interaction_is_handled_quietly():
     roles = guild_roles()
     m = Member()
     i = interaction(m, roles)
-    i.response.defer = mock.AsyncMock(side_effect=discord.NotFound(mock.MagicMock(status=404), "Unknown interaction"))
+    i.followup.send = mock.AsyncMock(side_effect=discord.NotFound(mock.MagicMock(status=404), "Unknown interaction"))
     await roles_cog._assign_role(i, "DEBATER")                          # must not raise
-    assert not m.roles
+    assert [r.name for r in m.roles] == ["DEBATER"]                     # the role change itself still happens
 
 
 async def test_double_click_does_not_assign_twice():
@@ -189,9 +216,10 @@ async def test_double_click_does_not_assign_twice():
     i = interaction(m, roles)
     gate = asyncio.Event()
 
-    async def slow_defer(**kw):
+    async def slow_add(*a, **k):
         await gate.wait()
-    i.response.defer = slow_defer
+        m.roles += list(a)
+    m.add_roles = slow_add
     first = asyncio.create_task(roles_cog._assign_role(i, "DEBATER"))
     await asyncio.sleep(0.01)
     j = interaction(m, roles)

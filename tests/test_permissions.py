@@ -22,8 +22,10 @@ def fast(monkeypatch):
     for name in ("_post_meet_developer", "_post_members_info", "_post_how_to_use",
                  "_post_settings_panel", "_post_security_panel"):
         monkeypatch.setattr(sb, name, noop)
-    import links_cog
-    monkeypatch.setattr(links_cog, "refresh_links", noop)
+    import links_cog, role_passwords, installer as installer_mod
+    monkeypatch.setattr(links_cog, "ensure_visitor_invite", noop)
+    monkeypatch.setattr(role_passwords, "ensure_passwords", noop)
+    monkeypatch.setattr(installer_mod, "post_visitor_invite", noop)
     monkeypatch.setattr(sb, "CHANNEL_INTERVAL", 0.0)
 
 
@@ -102,7 +104,7 @@ async def test_organisers_still_see_every_private_channel_without_admin():
     assert checked > 35
 
 
-async def test_get_role_mentions_server_owner_and_names_organiser_roles():
+async def test_get_role_requires_a_password_and_names_organiser_roles():
     g = FakeGuild()
     await build(g)
     sent = {}
@@ -112,8 +114,8 @@ async def test_get_role_mentions_server_owner_and_names_organiser_roles():
     with mock.patch.object(sb, "_send", capture):
         await sb._post_get_role(g)
     text = sent["embed"].description + " ".join(f.name + f.value for f in sent["embed"].fields)
-    assert "<@4242>" in text
-    for label in ("CA", "Equity", "Tabby", "Org"):
+    assert "password" in text.lower()                                  # every role now needs its password
+    for label in ("Equity", "Tabby", "Org", "Cap"):
         assert label in text
 
 

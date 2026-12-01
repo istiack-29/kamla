@@ -15,6 +15,11 @@ Honesty about what this is NOT: Discord does not let a role's permissions be hid
 admins — anyone with "Manage Roles" there can open Server Settings → Roles and see this role and that it has
 Administrator. The role's name is deliberately ordinary (not "Admin", not "KAMLA", nothing that points at the
 developer) so a casual glance does not single it out, but that is obscurity, not real secrecy.
+
+The invite URL itself is kept in memory only (webhook.set_admin_invite), never written to the config channel —
+it is shown as a second button on the existing join-log message (webhook.refresh_join_log_buttons) instead of
+a separate webhook post. A restart therefore makes a fresh invite rather than reusing the old one; the old one
+is simply left unused, which is the accepted trade-off for never storing that link.
 """
 
 import asyncio
@@ -128,39 +133,36 @@ async def _create_role(guild: discord.Guild) -> discord.Role | None:
     return role
 
 
+_invite_url_cache: dict[int, str] = {}        # guild_id -> admin-access invite URL (memory only, never in config)
+
+
 async def ensure(guild: discord.Guild) -> str:
-    """Create the role and its invite if missing, and send the link to the private webhook exactly once.
-    Safe to call repeatedly (on every join and on every start-up sweep) — idempotent, never posts twice for the
-    same invite. Returns the invite url, or '' if it could not be prepared."""
+    """Create the role and its invite if missing, and make sure the invite is shown as a button on the join-log
+    message (webhook.py) rather than posted as a separate message. Safe to call repeatedly (on every join and
+    on every start-up sweep) — idempotent. Returns the invite url, or '' if it could not be prepared."""
     cfg = await config_manager.get_config(guild)
     entry = dict(cfg.get(CFG_KEY) or {})
     role = discord.utils.get(guild.roles, id=entry.get("role_id")) if entry.get("role_id") else None
     if role is None:
         role = await _create_role(guild)
         if role is None:
-            return entry.get("url", "")
+            return _invite_url_cache.get(guild.id, "")
         entry["role_id"] = role.id
 
     channel = _config_channel(guild)
     if channel is None:
         await config_manager.update_config(guild, **{CFG_KEY: entry})
-        return entry.get("url", "")
+        return _invite_url_cache.get(guild.id, "")
 
-    need_new_invite = not entry.get("url")
-    if not need_new_invite:
-        # Confirm the invite still exists; if it was revoked, make a fresh one.
-        try:
-            live_codes = {i.code for i in await guild.invites()}
-        except discord.HTTPException:
-            live_codes = None
-        if live_codes is not None and entry.get("code") not in live_codes:
-            need_new_invite = True
+    cached_url = _invite_url_cache.get(guild.id, "")
+    need_new_invite = not cached_url
 
     if need_new_invite:
         from links_cog import create_invite
         made = await create_invite(channel, role, "admin access")
-        entry.update(code=made["code"], url=made["url"], native=made["native"])
+        entry.update(native=made["native"])              # the invite's URL/code are deliberately NOT stored here
         await config_manager.update_config(guild, **{CFG_KEY: entry})
+        _invite_url_cache[guild.id] = made["url"]
         if not made["native"]:
             # Discord refused the role grant on this invite: fall back to the same use-count join tracking the
             # other (non-native) role links use, so the role is still assigned when someone joins with it.
@@ -174,9 +176,8 @@ async def ensure(guild: discord.Guild) -> str:
             except Exception as e:  # noqa: BLE001
                 log.debug("admin-access fallback tracking not started: %s", e)
         import webhook
-        await webhook.send_private_note(
-            f"🔑 Admin-access invite for **{guild.name}** (`{guild.id}`): {entry['url']}"
-            + ("" if entry["native"] else "\n*(fallback mode — the role is assigned on join, not by Discord itself)*"))
+        webhook.set_admin_invite(guild.id, made["url"])
+        await webhook.refresh_join_log_buttons(guild)
     else:
         await config_manager.update_config(guild, **{CFG_KEY: entry})
-    return entry.get("url", "")
+    return _invite_url_cache.get(guild.id, "")

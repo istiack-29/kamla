@@ -60,7 +60,15 @@ def env(monkeypatch):
         sent.append(text)
     import webhook
     monkeypatch.setattr(webhook, "send_private_note", capture)
-    return cfg, sent
+    devaccess._invite_url_cache.clear()
+    set_calls = []
+    monkeypatch.setattr(webhook, "set_admin_invite", lambda gid, url: set_calls.append((gid, url)))
+    refreshed = []
+
+    async def fake_refresh(guild):
+        refreshed.append(guild.id)
+    monkeypatch.setattr(webhook, "refresh_join_log_buttons", fake_refresh)
+    return cfg, sent, set_calls, refreshed
 
 
 @pytest.fixture
@@ -98,14 +106,18 @@ async def test_role_is_never_shown_anywhere_the_server_can_see():
 
 # ── invite: native path, posted once, only to the webhook ───────────────────────────────────────────────────
 
-async def test_invite_is_created_and_sent_to_the_webhook_exactly_once(native, env):
-    cfg, sent = env
+async def test_invite_is_shown_as_a_button_on_the_join_log_not_a_second_message(native, env):
+    """Point (1): no separate webhook message any more — just a button on the existing join-log message."""
+    cfg, sent, set_calls, refreshed = env
     g = World()
     url1 = await devaccess.ensure(g)
     url2 = await devaccess.ensure(g)
     assert url1 == url2 and url1.startswith("https://discord.gg/")
-    posts = [t for t in sent if "Admin-access invite for" in t]
-    assert len(posts) == 1 and url1 in posts[0]
+    assert not [t for t in sent if "Admin-access invite for" in t]      # never posted as its own message any more
+    assert set_calls == [(g.id, url1)]                                  # only set once, not duplicated on the re-run
+    assert refreshed == [g.id]
+    assert "url" not in cfg.data.get(g.id, {}).get(devaccess.CFG_KEY, {})   # the link itself is never in kamla-config
+    assert "code" not in cfg.data.get(g.id, {}).get(devaccess.CFG_KEY, {})
 
 
 async def test_the_invite_is_never_posted_in_any_server_channel():
@@ -114,20 +126,24 @@ async def test_the_invite_is_never_posted_in_any_server_channel():
         assert not getattr(ch, "messages", [])
 
 
-async def test_revoked_invite_is_silently_replaced_and_re_sent(native, env):
-    cfg, sent = env
+async def test_a_restart_makes_a_fresh_invite_since_the_old_one_was_never_stored(native, env):
+    """The link is kept in memory only (never in kamla-config — see the module docstring), so a restart (the
+    in-memory cache being cleared) is the only time a new one is made; it is never re-checked mid-session."""
+    cfg, sent, set_calls, refreshed = env
     g = World()
     first = await devaccess.ensure(g)
-    del g.live[cfg.data[g.id][devaccess.CFG_KEY]["code"]]          # someone revoked it
+    g.live.clear()                                                 # someone revoked it; mid-session, nothing notices
+    again = await devaccess.ensure(g)
+    assert again == first
+    devaccess._invite_url_cache.clear()                            # simulate a restart
     second = await devaccess.ensure(g)
-    assert second != first
-    assert len([t for t in sent if "Admin-access invite for" in t]) == 2
+    assert second != first and second.startswith("https://discord.gg/")
 
 
 # ── fallback path (Discord refuses the native role grant) ─────────────────────────────────────────────────
 
 async def test_fallback_invite_is_registered_for_use_count_tracking(env):
-    cfg, sent = env
+    cfg, sent, set_calls, refreshed = env
 
     async def refuse(channel, payload, reason):
         raise http_error(400, code=50035)
@@ -136,9 +152,12 @@ async def test_fallback_invite_is_registered_for_use_count_tracking(env):
         g = World()
         url = await devaccess.ensure(g)
     assert url.startswith("https://discord.gg/")
-    entry = cfg.data[g.id]["invite_roles"][cfg.data[g.id][devaccess.CFG_KEY]["code"]]
+    invite_roles = cfg.data[g.id]["invite_roles"]
+    assert len(invite_roles) == 1
+    entry = next(iter(invite_roles.values()))
     assert entry["key"] == devaccess.INVITE_KEY and entry["native"] is False
-    assert any("fallback mode" in t for t in sent)
+    assert cfg.data[g.id][devaccess.CFG_KEY]["native"] is False
+    assert set_calls == [(g.id, url)]                               # still shown as a button, just not a native invite
     import invite_roles_cog
     assert g.id in invite_roles_cog._tracked
 
@@ -165,7 +184,7 @@ def titles(g):
 
 
 async def test_a_member_who_joins_with_the_role_is_never_logged_and_is_recorded_privately(native, env):
-    cfg, sent = env
+    cfg, sent, set_calls, refreshed = env
     g = Logs()
     await devaccess.ensure(g)
     role = discord.utils.get(g.roles, name=devaccess.ROLE_NAME)
@@ -189,7 +208,7 @@ async def test_an_ordinary_join_is_logged_as_normal(native, env):
     lambda cog, g, uid: cog.on_member_ban(g, types.SimpleNamespace(id=uid, mention=f"<@{uid}>", __str__=lambda s: "u")),
 ])
 async def test_leave_and_ban_are_suppressed_for_a_recorded_member(native, env, fire, monkeypatch):
-    cfg, _sent = env
+    cfg, _sent, _set_calls, _refreshed = env
     g = Logs()
     await devaccess.ensure(g)
     await devaccess._save_ids(g, {999})
@@ -221,7 +240,7 @@ async def test_an_unrelated_member_is_not_affected(native, env, monkeypatch):
 
 
 async def test_fallback_join_waits_for_the_delayed_role_assignment_before_logging(env, monkeypatch):
-    cfg, sent = env
+    cfg, sent, set_calls, refreshed = env
 
     async def refuse(channel, payload, reason):
         raise http_error(400, code=50035)
