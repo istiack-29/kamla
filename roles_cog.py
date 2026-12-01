@@ -17,13 +17,13 @@ log = logging.getLogger("kamla.roles")
 
 # (role name, emoji, label, description shown in the menu — max 100 characters)
 ROLE_INFO = [
-    ("ORG",                     "🔴", "Org",                     "Tournament organiser"),
-    ("CAP",                     "🟠", "Cap",                     "Tournament captain"),
-    ("TABBY",                   "🟡", "Tabby",                   "Tabulation team"),
-    ("EQUITY",                  "🟢", "Equity",                  "Equity team"),
+    ("DEBATER",                 "🩵", "Debater",                 "A competing speaker"),
     ("INVITED ADJUDICATOR",     "🔵", "Invited Adjudicator",     "Officially invited judge of the tournament"),
     ("INDEPENDENT ADJUDICATOR", "🟣", "Independent Adjudicator", "Self-registered judge"),
-    ("DEBATER",                 "🩵", "Debater",                 "A competing speaker"),
+    ("TABBY",                   "🟡", "Tabby",                   "Tabulation team"),
+    ("EQUITY",                  "🟢", "Equity",                  "Equity team"),
+    ("CAP",                     "🟠", "Cap",                     "Tournament captain"),
+    ("ORG",                     "🔴", "Org",                     "Tournament organiser"),
 ]
 SELECT_ID = "kamla:role:select"
 MODAL_ID_PREFIX = "kamla:role:pwmodal:"

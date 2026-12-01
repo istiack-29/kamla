@@ -260,6 +260,8 @@ class Bot_:
         return f"bot{self.id}"
 
     async def kick(self, reason=None):
+        if self.top_role.position >= 50 or getattr(self, "refuse", False):      # Discord: role above KAMLA's → 403
+            raise discord.Forbidden(types.SimpleNamespace(status=403, reason="x", headers={}), "Missing Permissions")
         self.kicked = True
 
 
@@ -318,10 +320,10 @@ async def test_safeguards_allowlist_owner_and_higher_role_are_never_kicked(env):
         assert not b.kicked
     assert sec.counters(env.data[g.id])["kicks"] == 0
     assert g.sec.messages == []                                        # un-kickable is quiet too, no exception
-    g.me.guild_permissions = discord.Permissions(view_channel=True)      # KAMLA lacks Kick Members
     nokick = Bot_(503, g)
+    nokick.refuse = True                                                 # Discord refuses (e.g. Kick Members missing)
     await say(cog, g, nokick)
-    assert not nokick.kicked
+    assert not nokick.kicked and sec.counters(env.data[g.id])["kicks"] == 0
 
 
 async def test_kick_circuit_breaker_stops_accidental_mass_moderation(env):

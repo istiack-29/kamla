@@ -7,8 +7,8 @@ What it does (and the panel says exactly this):
   * The author — HUMAN or BOT, no exception either way — is removed (kicked) from the server instantly, the
     very first time. There is no warning first and nothing is posted about it in the channel: the only thing
     anyone sees here is the live "Removed" counter.
-  * Safeguards against accidental mass moderation: the owner, KAMLA, allow-listed bots and anyone whose role is
-    not below KAMLA's are never kicked; at most 3 kicks per 10 minutes server-wide (then KAMLA just stops
+  * Safeguards against accidental mass moderation: the owner, KAMLA and allow-listed bots are never kicked
+    (anyone Discord itself refuses to kick, e.g. a role above KAMLA's, is skipped and logged); at most 3 kicks per 10 minutes server-wide (then KAMLA just stops
     removing people until the window passes — nothing is posted either way).
 The counter is live and persisted in the config channel (cfg["security"]["kicks"]).
 """
@@ -110,20 +110,18 @@ async def refresh_panel(guild: discord.Guild) -> bool:
 
 
 def _can_kick(guild: discord.Guild, member) -> str | None:
-    """None when KAMLA may remove this member, otherwise the reason it must not."""
+    """None when KAMLA should try to remove this member, otherwise the reason it must not.
+
+    Only things that can never be kicked are checked here. Role hierarchy and the Kick Members permission are
+    NOT pre-checked from the gateway cache any more (a stale cache made KAMLA silently skip people it could
+    perfectly well remove, so it only deleted the message): KAMLA just asks Discord, which is always right,
+    and logs a warning if Discord refuses."""
     if not hasattr(member, "top_role"):                 # a plain User (already left) cannot be kicked
         return "not a server member"
     if member.id == getattr(guild, "owner_id", None):
-        return "server owner"
+        return "server owner (Discord never lets anyone kick the owner)"
     if guild.me is not None and member.id == guild.me.id:
         return "KAMLA itself"
-    me_top = getattr(guild.me, "top_role", None)
-    their_top = getattr(member, "top_role", None)
-    if me_top is not None and their_top is not None and their_top.position >= me_top.position:
-        return "their role is not below KAMLA's"
-    if not getattr(getattr(guild.me, "guild_permissions", None), "kick_members", False) and not getattr(
-            getattr(guild.me, "guild_permissions", None), "administrator", False):
-        return "KAMLA lacks the Kick Members permission"
     return None
 
 
@@ -143,10 +141,11 @@ class SecurityCog(commands.Cog):
         if is_kamla_message(message, self.bot):
             return
         guild, author = message.guild, message.author
-        await notify.best_effort(message.delete, label="security-delete")
         # No exception for humans and no warning first: anyone who posts here, person or bot, is removed
         # instantly. No alert of any kind is posted — the panel's live counter is the only trace of it.
-        await self._kick_instantly(guild, author)
+        # The kick runs alongside the delete (not after it) so a slow delete can never hold the kick back.
+        await asyncio.gather(notify.best_effort(message.delete, label="security-delete"),
+                             self._kick_instantly(guild, author))
 
     async def _kick_instantly(self, guild, member) -> None:
         cfg = await config_manager.get_config(guild)
@@ -160,14 +159,22 @@ class SecurityCog(commands.Cog):
         if reason is None and len(recent) >= MAX_KICKS:
             reason = f"kick limit reached ({MAX_KICKS} per 10 minutes)"
         if reason is not None:
-            log.info("Not removing %s from guild %s after a trap-channel post: %s.", member.id, guild.id, reason)
+            log.warning("Not removing %s from guild %s after a trap-channel post: %s.", member.id, guild.id, reason)
             return
-        ok = await notify.best_effort(
-            lambda: member.kick(reason="KAMLA: posted in the ⛔ do-not-use trap channel"),
-            label="security-kick")
-        if ok:
-            _kick_times.setdefault(guild.id, []).append(now)
-            await _bump(guild, kicks=1)
+        try:
+            await notify.run(lambda: member.kick(reason="KAMLA: posted in the ⛔ do-not-use trap channel"),
+                             label="security-kick")
+        except discord.Forbidden:
+            log.warning("Discord refused to kick %s in guild %s: their top role is above KAMLA's role, or KAMLA "
+                        "lacks Kick Members.", member.id, guild.id)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not kick %s in guild %s: %s", member.id, guild.id, describe(e))
+            return
+        _kick_times.setdefault(guild.id, []).append(now)
+        await _bump(guild, kicks=1)
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(SecurityCog(bot))
