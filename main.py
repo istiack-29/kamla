@@ -141,6 +141,29 @@ class KamlaBot(commands.Bot):
         log.info("Ready — logged in as %s (ID: %s) in %d guild(s).", self.user, self.user.id, len(self.guilds))
         spawn(self._protect_tab_channels_everywhere(), name="protect-tab-channels")
         spawn(self._hierarchy_watch(), name="hierarchy-watch")
+        spawn(self._refresh_access_messages(), name="refresh-access-messages")
+
+    async def _refresh_access_messages(self) -> None:
+        """Startup: servers installed before role passwords were shown in server-status get the passwords added
+        to the (edited-in-place) invite message, without needing /st to be run again."""
+        import installer as installer_mod
+        import role_passwords
+        from links_cog import ensure_visitor_invite
+        for guild in list(self.guilds):
+            try:
+                await config_manager.get_config(guild)
+                cfg = config_manager.get_cached(guild.id) or {}
+                if not (cfg.get("format") or cfg.get("installer_id")):
+                    continue
+                await role_passwords.ensure_passwords(guild)
+                url = await ensure_visitor_invite(guild)
+                if url:
+                    await installer_mod.post_visitor_invite(guild, url)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                log.debug("access-message refresh failed in guild %s: %s", guild.id, describe(e))
+            await asyncio.sleep(1)
 
     async def _hierarchy_watch(self) -> None:
         """While KAMLA's role is below roles it manages, remind the installer in server-status — at most once per

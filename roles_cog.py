@@ -86,12 +86,6 @@ async def _assign_role(interaction: discord.Interaction, role_name: str) -> None
             await _respond(interaction, "❌ KAMLA is missing the **Manage Roles** permission. Please tell an admin.",
                            followup=True)
             return
-        top = getattr(me, "top_role", None) or kamla_role(guild)
-        if top is not None and getattr(role, "position", -1) >= getattr(top, "position", 10**9):
-            await _respond(interaction, "❌ KAMLA's role is **below** the tournament roles, so it cannot give this one. "
-                                        "An admin must drag **KAMLA's role to the top** (Server Settings → Roles).",
-                           followup=True)
-            return
 
     key = (getattr(guild, "id", 0), member.id)
     if key in _busy:

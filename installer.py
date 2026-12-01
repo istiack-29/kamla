@@ -71,22 +71,38 @@ def check_permissions(guild: discord.Guild) -> list[str]:
     return [p for p in REQUIRED_PERMISSIONS if not getattr(perms, p)]
 
 
-def hierarchy_problems(guild: discord.Guild, roles: list[discord.Role] | None = None) -> list[str]:
+def _rank(role) -> tuple[int, int]:
+    """Discord's real ordering: a higher position wins; on a tie the LOWER role id is the higher role."""
+    return (getattr(role, "position", 0), -int(getattr(role, "id", 0) or 0))
+
+
+def hierarchy_problems(guild: discord.Guild, roles: list[discord.Role] | None = None,
+                       my_role_ids: set[int] | None = None) -> list[str]:
     """KAMLA tournament roles that KAMLA's own role does not outrank (it cannot manage or hand those out).
 
     `roles` lets a caller pass a freshly REST-fetched role list (see remind_hierarchy) instead of the gateway
-    cache — the cache can lag a manual drag-and-drop reorder in Server Settings → Roles for a little while,
-    which used to make this report problems that were already fixed."""
+    cache, and `my_role_ids` the bot member's freshly REST-fetched role ids: the cache can lag a manual
+    drag-and-drop reorder in Server Settings → Roles (or hold a stale bot role), which used to report problems
+    that were already fixed. KAMLA's top role is the highest of ALL the roles it holds, ranked the way Discord
+    ranks them (position, then role id on a tie), so a tie no longer counts as 'below'."""
     all_roles = roles if roles is not None else guild.roles
+    me_id = getattr(guild.me, "id", None)
     mine = next((r for r in all_roles
-                if r.managed and getattr(getattr(r, "tags", None), "bot_id", None) == getattr(guild.me, "id", None)),
-               None) or kamla_role(guild)
-    me_top = getattr(guild.me, "top_role", None) if roles is None else mine
-    top = me_top if me_top is not None else mine
+                 if r.managed and getattr(getattr(r, "tags", None), "bot_id", None) == me_id),
+                None) or kamla_role(guild)
+    top = None
+    if my_role_ids:
+        held = [r for r in all_roles if r.id in my_role_ids]
+        if held:
+            top = max(held, key=_rank)
+    if top is None:
+        me_top = getattr(guild.me, "top_role", None) if roles is None else mine
+        top = me_top if me_top is not None else mine
     if top is None:
         return ["KAMLA has no role of its own"]
     return [r.name for r in all_roles
-            if r.name in KAMLA_ROLE_NAMES and not r.managed and r.position >= top.position]
+            if r.name in KAMLA_ROLE_NAMES and not r.managed and r.id != getattr(top, "id", None)
+            and _rank(r) > _rank(top)]
 
 
 @dataclass
@@ -458,6 +474,22 @@ async def run_install(guild: discord.Guild, channel, user: discord.abc.User, set
 
 # ── the one visitor invite link (server-status, one message, edited in place) ────────────────────────────────
 
+async def _passwords_block(guild: discord.Guild) -> str:
+    """The per-role passwords, appended after the invite link. server-status is visible only to the installer
+    and KAMLA, so this is the one place the installer can read them without digging through kamla-config."""
+    import role_passwords
+    try:
+        passwords = await role_passwords.get_passwords(guild)
+    except Exception as e:  # noqa: BLE001 - the invite must still post without them
+        log.debug("Could not read role passwords for guild %s: %s", guild.id, describe(e))
+        return ""
+    lines = [f"• **{name}** — `{passwords[name]}`" for name in role_passwords.PASSWORD_ROLE_NAMES
+             if passwords.get(name)]
+    if not lines:
+        return ""
+    return "\n\n🔑 **Role passwords** (enter one in **Get Role** to receive that role)\n" + "\n".join(lines)
+
+
 async def post_visitor_invite(guild: discord.Guild, url: str) -> None:
     """The ONE link shown in server-status: a plain, permanent invite. Everyone who joins through it becomes
     VISITOR automatically (main.py's on_member_join); every other role now needs Get Role + its password
@@ -468,6 +500,7 @@ async def post_visitor_invite(guild: discord.Guild, url: str) -> None:
     text = (f"🔗 **Server invite (Visitor)**\n{url}\n"
             "Anyone who joins with this link becomes **VISITOR** automatically. Every other role is taken "
             "from **Get Role** with its password.")
+    text += await _passwords_block(guild)
     cfg = config_manager.get_cached(guild.id) or {}
     mid = cfg.get("visitor_invite_message_id")
     if mid:
@@ -493,7 +526,13 @@ async def remind_hierarchy(guild: discord.Guild) -> bool:
         fresh_roles = await guild.fetch_roles()
     except discord.HTTPException:
         fresh_roles = None
-    problems = hierarchy_problems(guild, fresh_roles)
+    my_ids = None
+    if fresh_roles is not None:
+        try:
+            my_ids = {r.id for r in (await guild.fetch_member(guild.me.id)).roles}
+        except (discord.HTTPException, AttributeError):
+            my_ids = None
+    problems = hierarchy_problems(guild, fresh_roles, my_ids)
     if not problems:
         _last_reminder.pop(guild.id, None)
         return False

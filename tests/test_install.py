@@ -568,3 +568,25 @@ async def test_install_is_not_started_while_the_hierarchy_is_wrong():
     await inst.run_install(g, status, User(), DATA)
     assert len(g.create_calls) == calls                                      # nothing that needs the roles was attempted
     assert "KAMLA's role must be above" in status.messages[-1].embed.fields[0].value
+
+
+def test_hierarchy_uses_fresh_member_roles_and_discord_tie_break():
+    import types
+    from installer import hierarchy_problems
+    bot = FakeRole("Kamla", position=10, managed=True); bot.id = 1
+    bot.tags = types.SimpleNamespace(bot_id=77)
+    org = FakeRole("ORG", position=10); org.id = 2          # same position, higher id => Kamla outranks it
+    deb = FakeRole("DEBATER", position=3); deb.id = 3
+    g = types.SimpleNamespace(me=types.SimpleNamespace(id=77, top_role=FakeRole("old", position=0)), roles=[], self_role=None)
+    assert hierarchy_problems(g, [bot, org, deb], {1}) == []
+    org.id = 0                                               # lower id on a tie => ORG outranks Kamla
+    assert hierarchy_problems(g, [bot, org, deb], {1}) == ["ORG"]
+
+
+async def test_passwords_are_listed_after_the_visitor_link(monkeypatch):
+    import installer, role_passwords
+    from unittest import mock
+    monkeypatch.setattr(role_passwords, "get_passwords",
+                        mock.AsyncMock(return_value={"ORG": "AAA111", "DEBATER": "BBB222"}))
+    block = await installer._passwords_block(mock.MagicMock(id=1))
+    assert "ORG" in block and "`AAA111`" in block and "`BBB222`" in block

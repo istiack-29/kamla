@@ -193,11 +193,16 @@ async def test_kamla_needs_manage_roles_and_a_higher_role_and_says_so():
     await roles_cog._assign_role(i, "DEBATER")
     assert "Manage Roles" in said(i)
     me.guild_permissions.manage_roles = True
-    me.top_role.position = 2                                            # KAMLA's role is BELOW the tournament roles
+    me.top_role.position = 2        # a stale cached top_role must NOT block anyone: Discord itself is the judge
+    k = interaction(Member(), roles)
+    k.guild = types.SimpleNamespace(id=1, roles=roles, me=me)
+    await roles_cog._assign_role(k, "DEBATER")
+    assert "You are now" in said(k)
     j = interaction(Member(), roles)
     j.guild = types.SimpleNamespace(id=1, roles=roles, me=me)
-    await roles_cog._assign_role(j, "DEBATER")
-    assert "below" in said(j) and "admin must drag" in said(j).lower()
+    with mock.patch.object(roles_cog, "assign_kamla_role", mock.AsyncMock(return_value=False)):   # Discord says Forbidden
+        await roles_cog._assign_role(j, "DEBATER")
+    assert "above" in said(j) and "Server Settings" in said(j)
 
 
 async def test_an_expired_interaction_is_handled_quietly():
