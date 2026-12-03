@@ -23,7 +23,7 @@ BASELINE = {
                    "kamla:timer:again", "kamla:timer:pause", "kamla:timer:skip"],
     # on_invite_delete, on_member_join, on_guild_role_create/delete/update no longer include links_cog's
     # #links-channel-sync listener — that channel and its invite-link upkeep were retired (role_passwords.py).
-    "listeners": {"on_message": 6, "on_ready": 4, "on_member_update": 1, "on_invite_create": 1, "on_invite_delete": 1,
+    "listeners": {"on_message": 6, "on_ready": 4, "on_member_update": 2, "on_invite_create": 1, "on_invite_delete": 1,
                   "on_member_join": 2, "on_member_remove": 1, "on_member_ban": 1, "on_member_unban": 1,
                   "on_thread_create": 1, "on_guild_channel_create": 1},
     "views": ["AllInView", "CreateNowView", "OrphanTimerView", "RoleSelectView", "SettingsView"],

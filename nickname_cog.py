@@ -84,40 +84,106 @@ REASON_OWNER = "server owner (Discord never lets a bot change the owner's nickna
 REASON_HIERARCHY = "their top role is above KAMLA's role"
 
 
-def skip_reason(member) -> str | None:
-    """Why KAMLA cannot change this member's nickname, or None if it can. Pure/local (no API request).
-    Sending a request that is certain to fail would only count against Discord's invalid-request limit."""
+def _rank(role) -> tuple[int, int]:
+    """Discord's real ordering: a higher position wins; on a tie the LOWER role id is the higher role.
+    Mirrors installer.py's `_rank`, which fixes the exact same gateway-cache lag for the server-status
+    hierarchy reminder — keep both in sync if Discord's tie-break rule ever changes."""
+    return (getattr(role, "position", 0), -int(getattr(role, "id", 0) or 0))
+
+
+# ── live hierarchy snapshot ──────────────────────────────────────────────────
+# discord.py's cached Role.position (and, occasionally, KAMLA's own cached role set) can lag behind a role
+# drag-and-drop reorder done in the Discord UI for a little while (a long-known gateway-cache quirk — see
+# Rapptz/discord.py#4087). That lag is exactly what makes /nicknames say "their top role is above KAMLA's
+# role" right after an admin has *just* dragged KAMLA's role to the top. A short-lived, fresh-from-the-API
+# snapshot sidesteps that: it's used whenever it's available, and silently falls back to the (possibly stale)
+# cached Role objects if the fetch fails, so this is never a hard dependency.
+POSITION_TTL = 20.0
+_hierarchy_cache: dict[int, tuple[float, dict, set | None]] = {}
+
+
+async def live_hierarchy(guild) -> tuple[dict, set | None]:
+    """A fresh id -> Role map (straight from the API) plus KAMLA's own freshly-fetched role ids, cached per
+    guild for POSITION_TTL seconds. Falls back to the last good reading (or an empty/`None` pair) if a
+    request fails, so this is never a hard dependency."""
+    now = time.monotonic()
+    cached = _hierarchy_cache.get(guild.id)
+    if cached and now - cached[0] < POSITION_TTL:
+        return cached[1], cached[2]
+    try:
+        fresh_roles = await guild.fetch_roles()
+    except Exception as e:  # noqa: BLE001 - never let a stale read become a hard failure
+        log.info("Could not refresh role positions for guild %s (using cached data): %s", guild.id, describe(e))
+        return (cached[1], cached[2]) if cached else ({}, None)
+    by_id = {r.id: r for r in fresh_roles}
+    my_role_ids: set | None = None
+    try:
+        my_role_ids = {r.id for r in (await guild.fetch_member(guild.me.id)).roles}
+    except Exception as e:  # noqa: BLE001
+        log.info("Could not refresh KAMLA's own role set for guild %s (using cached data): %s", guild.id, describe(e))
+    _hierarchy_cache[guild.id] = (now, by_id, my_role_ids)
+    return by_id, my_role_ids
+
+
+def _effective_role(role, fresh_by_id: dict | None):
+    """`role`, or its fresher equivalent from `fresh_by_id` when one exists."""
+    if fresh_by_id:
+        fresh = fresh_by_id.get(getattr(role, "id", None))
+        if fresh is not None:
+            return fresh
+    return role
+
+
+def _top_rank(member, guild, hierarchy: tuple[dict, set] | None) -> tuple[int, int]:
+    """The highest-ranked role `member` holds, as a Discord-order rank tuple (see `_rank`). For KAMLA itself
+    (`member is guild.me`), the freshly-fetched role set (when available) is trusted over the cached `.roles`
+    list, since that is the one known to occasionally lag — see `live_hierarchy`. `guild` is taken as a
+    separate argument (rather than `member.guild`) so this also works for a bare `guild.me` that has no
+    `.guild` back-reference of its own."""
+    fresh_by_id, my_role_ids = hierarchy or (None, None)
+    if (my_role_ids is not None and fresh_by_id
+            and getattr(member, "id", None) == getattr(guild.me, "id", None)):
+        held = [fresh_by_id[i] for i in my_role_ids if i in fresh_by_id]
+        if held:
+            return max(_rank(r) for r in held)
+    return _rank(_effective_role(member.top_role, fresh_by_id))
+
+
+def skip_reason(member, hierarchy: tuple[dict, set] | None = None) -> str | None:
+    """Why KAMLA cannot change this member's nickname, or None if it can. Pure/local (no API request) unless
+    a fresh `hierarchy` snapshot (from live_hierarchy) is supplied, in which case the hierarchy check uses
+    that instead of the possibly-stale cached Role data."""
     guild = member.guild
     perms = getattr(guild.me, "guild_permissions", None)
     if perms is not None and not (perms.administrator or perms.manage_nicknames):
         return REASON_PERMISSION
     if member.id == guild.owner_id:
         return REASON_OWNER
-    if member.top_role.position >= guild.me.top_role.position:
+    if _top_rank(member, guild, hierarchy) >= _top_rank(guild.me, guild, hierarchy):
         return REASON_HIERARCHY
     return None
 
 
-def plan(member) -> tuple[str, str | None]:
-    """('ok'|'skip'|'edit', nick). Pure/local: costs no API request."""
+def plan(member, hierarchy: tuple[dict, set] | None = None) -> tuple[str, str | None]:
+    """('ok'|'skip'|'edit', nick). Pure/local unless `hierarchy` is supplied (see skip_reason)."""
     if member.bot:
         return "skip", None
     desired = desired_nick(member)
     if desired == member.nick:
         return "ok", None
-    if skip_reason(member):
+    if skip_reason(member, hierarchy):
         return "skip", None
     return "edit", desired
 
 
-async def sync_member(member) -> str:
+async def sync_member(member, hierarchy: tuple[dict, set] | None = None) -> str:
     """Returns 'updated' | 'ok' | 'skipped' | 'failed'. Every non-obvious outcome is logged with its reason,
     so "the nickname did not change" can always be explained from the logs."""
-    action, nick = plan(member)
+    action, nick = plan(member, hierarchy)
     if action == "ok":
         return "ok"
     if action == "skip":
-        log.info("Nickname of %s left unchanged: %s.", member.id, skip_reason(member) or "bot account")
+        log.info("Nickname of %s left unchanged: %s.", member.id, skip_reason(member, hierarchy) or "bot account")
         return "skipped"
     try:
         await bulk.run(lambda: member.edit(nick=nick, reason="KAMLA role tag"), label="nickname")
@@ -164,10 +230,11 @@ class NicknameCog(commands.Cog):
         try:
             await asyncio.sleep(STARTUP_DELAY)
             for guild in list(self.bot.guilds):
-                todo = [m for m in guild.members if plan(m)[0] == "edit"]
+                hierarchy = await live_hierarchy(guild)
+                todo = [m for m in guild.members if plan(m, hierarchy)[0] == "edit"]
                 changed = 0
                 for member in todo:
-                    if await sync_member(member) == "updated":
+                    if await sync_member(member, hierarchy) == "updated":
                         changed += 1
                 if todo:
                     log.info("Start-up nickname reconcile in guild %s: %d of %d needed update.", guild.id, changed, len(todo))
@@ -201,7 +268,8 @@ class NicknameCog(commands.Cog):
                     await asyncio.sleep(DEBOUNCE_SECONDS)
                     current = member.guild.get_member(member.id)
                     if current is not None:
-                        await sync_member(current)
+                        hierarchy = await live_hierarchy(current.guild)
+                        await sync_member(current, hierarchy)
                     if key not in self._rerun:
                         break
             except asyncio.CancelledError:
@@ -233,8 +301,9 @@ class NicknameCog(commands.Cog):
                     await guild.chunk()               # make sure every member is known, not just the cached ones
                 except Exception as e:  # noqa: BLE001
                     log.warning("Could not load the full member list of guild %s: %s", guild.id, describe(e))
+            hierarchy = await live_hierarchy(guild)
             members = [m for m in guild.members if not m.bot]
-            plans = [(m, plan(m)[0]) for m in members]
+            plans = [(m, plan(m, hierarchy)[0]) for m in members]
             todo = [m for m, action in plans if action == "edit"]
             counts = {
                 "updated": 0, "failed": 0,
@@ -245,7 +314,7 @@ class NicknameCog(commands.Cog):
 
             last = time.monotonic()
             for i, member in enumerate(todo, 1):
-                result = await sync_member(member)
+                result = await sync_member(member, hierarchy)
                 counts[result] += 1
                 if time.monotonic() - last > 5:
                     last = time.monotonic()
@@ -256,7 +325,7 @@ class NicknameCog(commands.Cog):
                         pass
 
             note = ""
-            skipped = [(m, skip_reason(m)) for m, a in plans if a == "skip" and skip_reason(m)]
+            skipped = [(m, skip_reason(m, hierarchy)) for m, a in plans if a == "skip" and skip_reason(m, hierarchy)]
             if skipped:
                 reasons: dict[str, list] = {}
                 for m, why in skipped:

@@ -150,6 +150,57 @@ def test_skip_reasons():
     assert nc.skip_reason(make_member(g, 4, ["DEBATER"])) is None
 
 
+# ── live hierarchy override (fixes a stale-cache false "role is below KAMLA") ───────────────────
+
+def test_hierarchy_uses_fresh_role_positions_when_given():
+    # Cached positions say the member outranks the bot (would normally be REASON_HIERARCHY), but a fresh
+    # fetch (passed in as `hierarchy = (by_id, my_role_ids)`, keyed by role id) says the opposite — e.g. right
+    # after an admin just dragged KAMLA's role to the top and the cached Role.position hadn't caught up yet.
+    nc._hierarchy_cache.clear()
+    g = make_guild(bot_pos=5)
+    g.me.top_role.id = 9001
+    m = make_member(g, 1, ["ORG"], pos=50)
+    m.top_role.id = 9002
+    assert nc.skip_reason(m) == nc.REASON_HIERARCHY                       # stale cache: still looks blocked
+    fresh_by_id = {9001: types.SimpleNamespace(id=9001, position=999),
+                  9002: types.SimpleNamespace(id=9002, position=10)}      # live truth: bot is now on top
+    hierarchy = (fresh_by_id, None)
+    assert nc.skip_reason(m, hierarchy) is None
+    assert nc.plan(m, hierarchy) == ("edit", "[O] alice")
+
+
+def test_hierarchy_uses_kamlas_own_fresh_role_set_when_given():
+    # The bot's cached top_role (id 1) says it's still below the member (would be REASON_HIERARCHY), but a
+    # fresh fetch_member reveals it was ALSO just granted a higher role (id 2) that the gateway cache hasn't
+    # caught up with yet.
+    nc._hierarchy_cache.clear()
+    g = make_guild(bot_pos=1)
+    g.me.top_role.id = 1
+    m = make_member(g, 1, ["ORG"], pos=50)
+    m.top_role.id = 50
+    assert nc.skip_reason(m) == nc.REASON_HIERARCHY
+    fresh_by_id = {1: types.SimpleNamespace(id=1, position=1),
+                  2: types.SimpleNamespace(id=2, position=999),           # KAMLA's newly-granted top role
+                  50: types.SimpleNamespace(id=50, position=50)}
+    hierarchy = (fresh_by_id, {1, 2})                                    # KAMLA's freshly-fetched role ids
+    assert nc.skip_reason(m, hierarchy) is None
+
+
+async def test_live_hierarchy_falls_back_to_cache_on_fetch_failure():
+    nc._hierarchy_cache.clear()
+    g = make_guild()
+
+    async def boom():
+        raise RuntimeError("rate limited")
+    g.fetch_roles = boom
+    by_id, my_ids = await nc.live_hierarchy(g)
+    assert by_id == {} and my_ids is None                                # nothing cached yet either: empty, not a crash
+
+    nc._hierarchy_cache[g.id] = (0.0, {123: types.SimpleNamespace(id=123, position=5)}, {55})  # an old reading
+    by_id, my_ids = await nc.live_hierarchy(g)
+    assert my_ids == {55} and set(by_id) == {123}                        # falls back rather than losing it entirely
+
+
 async def test_unchanged_nicknames_are_logged_with_the_reason(caplog):
     import logging
     g = make_guild(owner_id=7)

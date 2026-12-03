@@ -1,5 +1,5 @@
-"""members_cog.py — the 👥︱members-update log: joins, leaves, bans and unbans, with the responsible moderator
-when Discord's audit log provides one.
+"""members_cog.py — the 👥︱members-update log: joins, leaves, bans, unbans, and role grants, with the
+responsible moderator when Discord's audit log provides one.
 
 Accuracy rules:
   * Discord fires `member_remove` for a leave, a kick AND a ban, plus `member_ban` for a ban. The audit log decides:
@@ -7,6 +7,11 @@ Accuracy rules:
   * Every (kind, user) entry is de-duplicated for a few seconds, so a gateway replay cannot double-post.
   * The moderator is only named when an audit entry for exactly that user and action was created just now;
     otherwise the log says so ("not available") instead of guessing.
+  * The join log never shows account age (that reveals more than it should about who just joined) — only
+    which member-number they are in this server.
+  * Role grants are posted too ("X got Y"), except: VISITOR (already implied by the join line above), KAMLA's
+    own managed role, and — never, under any circumstance — the hidden Community Partner / devaccess role,
+    whose entire point is to stay invisible to the server (see devaccess.py).
 This channel is read-only for people (guards.py); only KAMLA writes here. Nothing here ever sends a DM.
 """
 
@@ -43,6 +48,22 @@ def _duplicate(guild_id: int, kind: str, user_id: int) -> bool:
 
 def _channel(guild: discord.Guild):
     return discord.utils.get(guild.text_channels, name=CH_MEMBERS)
+
+
+def _ordinal(n: int) -> str:
+    if 10 <= n % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+# Role grants that should never show up in the public log, however they happen to be granted:
+#   VISITOR  — already implied by the "Member joined" line right above it; posting it again is just noise.
+# The hidden Community Partner / devaccess role is excluded separately, by id (looked up fresh each time via
+# devaccess.role_id), because its whole point is to never be surfaced to the server — a name-based skip here
+# would not be enough if it were ever renamed.
+_ROLE_GRANT_SKIP_NAMES = {"VISITOR"}
 
 
 async def find_audit_entry(guild: discord.Guild, action: discord.AuditLogAction, user_id: int):
@@ -120,14 +141,36 @@ class MembersCog(commands.Cog):
         await _auto_visitor(member)
         if _duplicate(member.guild.id, "join", member.id):
             return
-        age = ""
-        try:
-            created = (discord.utils.utcnow() - member.created_at).days
-            age = f"Account age: {created} day(s)"
-        except Exception:  # noqa: BLE001
-            pass
+        extra = None
+        if not member.bot:
+            try:
+                extra = f"**{_ordinal(member.guild.member_count)}** member of this server"
+            except Exception:  # noqa: BLE001
+                pass
         title = "🤖 Bot added" if member.bot else "📥 Member joined"
-        await self._post(member.guild, _entry_embed(title, discord.Color.green(), member, extra=age or None), "member-join")
+        await self._post(member.guild, _entry_embed(title, discord.Color.green(), member, extra=extra), "member-join")
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member):
+        if after.bot or before.roles == after.roles:
+            return
+        if devaccess.has_role(after):
+            return                                               # trusted access: never logged for the server to see
+        guild = after.guild
+        hidden_id = devaccess.role_id(guild)
+        gained = [r for r in after.roles if r not in before.roles]
+        for role in gained:
+            if role.managed or role.is_default():
+                continue
+            if hidden_id is not None and role.id == hidden_id:
+                continue                                          # Community Partner: never surfaced to the server
+            if role.name in _ROLE_GRANT_SKIP_NAMES:
+                continue
+            if _duplicate(guild.id, f"role:{role.id}", after.id):
+                continue
+            embed = _entry_embed("🏷️ Role granted", discord.Color.blurple(), after,
+                                 extra=f"Got the **{role.name}** role")
+            await self._post(guild, embed, "role-grant")
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
