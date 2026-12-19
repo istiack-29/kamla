@@ -239,7 +239,7 @@ def test_an_existing_kamla_server_is_resumable_even_with_extra_channels():
     extra = FakeChannel(g, "organisers-added-this")
     g._channels[extra.id] = extra
     c = inst.check_compatibility(g)
-    assert c.ok and c.already_installed
+    assert c.ok and c.already_installed and not c.fully_installed
 
 
 # ── installing ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -248,6 +248,28 @@ async def full_install(g, data=DATA):
     status = await g.create_text_channel(naming.CH_STATUS)
     await inst.run_install(g, status, User(), data)
     return status
+
+
+async def test_st_refuses_to_run_a_second_time_once_fully_installed():
+    g = World()
+    status = await full_install(g)
+    calls_before = len(g.create_calls)
+    deleted_before = g.deleted
+    c = inst.check_compatibility(g)
+    assert not c.ok and c.fully_installed and "once" in c.headline
+    await inst.run_install(g, status, User(), DATA)                        # try to /st again
+    assert len(g.create_calls) == calls_before                             # nothing more was created
+    assert g.deleted == deleted_before                                     # and nothing more was deleted
+    assert "once" in status.messages[-1].embed.description
+
+
+async def test_being_kicked_and_re_added_does_not_unlock_a_second_st():
+    """Nothing about a fully-installed guild changes just because the bot was kicked and re-invited — Discord
+    doesn't touch the guild's channels/roles, and KAMLA's own config persists — so /st must stay refused."""
+    g = World()
+    await full_install(g)
+    c = inst.check_compatibility(g)                                        # as if freshly re-added
+    assert not c.ok and c.fully_installed
 
 
 async def test_channels_are_created_two_seconds_apart(clock):
@@ -356,11 +378,26 @@ async def test_an_interrupted_install_resumes_creating_only_what_is_missing():
     assert status.messages[-1].embed.color == discord.Color.green()
 
 
-async def test_install_never_deletes_anything_and_leaves_foreign_resources_alone():
+async def test_a_fresh_install_wipes_discords_defaults_and_anything_organisers_added():
     g = World()
+    await g.create_text_channel(naming.CH_CONFIG)                        # present before /st, same as a real join
+    extra = await g.create_text_channel("organisers-added-this")
+    before = {"general", "General", "Text Channels", "Voice Channels", "organisers-added-this"}
+    assert before <= {c.name for c in g.channels}                        # sanity: they really were there first
     await full_install(g)
-    assert g.deleted == 0
-    assert {"general", "General", "Text Channels", "Voice Channels"} <= {c.name for c in g.channels}   # defaults stay
+    assert before.isdisjoint({c.name for c in g.channels})               # all wiped before the build
+    assert naming.CH_CONFIG in {c.name for c in g.channels}               # KAMLA's own channels always survive
+    assert naming.CH_STATUS in {c.name for c in g.channels}
+
+
+async def test_resuming_an_interrupted_install_deletes_nothing_further():
+    g = World()
+    g.fail[naming.CH_TIMER] = [http_error(400, code=50035)]
+    await full_install(g)                                                 # fails partway — still the one fresh wipe
+    deleted_after_first_run = g.deleted
+    status = discord.utils.get(g.text_channels, name=naming.CH_STATUS)
+    await inst.run_install(g, status, User(), DATA)                       # resume
+    assert g.deleted == deleted_after_first_run                           # no further deletions on a resume
 
 
 async def test_exactly_one_kamla_role_the_bots_own_and_no_extra():

@@ -5,9 +5,14 @@ On join KAMLA immediately creates two channels:
   📊︱server-status — visible ONLY to the installer and KAMLA. It shows "I'M HERE", the compatibility check and,
                     when safe, a Create Now button. `/st` works only here and only for the installer.
 
-Nothing here deletes anything. A server that already holds other people's channels or roles is declared "not a fresh
-server" and no setup is offered. Installation is idempotent and resumable: every resource is looked up by its exact
-name first, so running it again creates only what is missing.
+`/st` is one-time per server. On a genuinely fresh server (not too much of other people's own stuff — see
+check_compatibility's foreign-channel/role/member caps, and never already fully installed), it clears out whatever
+few leftover channels/categories exist (server_builder.wipe_pre_install_channels) right before building, keeping
+only KAMLA's own kamla-config/server-status. If an earlier /st was interrupted mid-build, resuming it is still
+allowed and nothing is wiped (every resource is looked up by its exact name first, so a resume creates only what is
+missing) — but once a build has fully completed, `/st` refuses to run again (fully_installed), however the server
+changes afterwards. A server that was never installed but already has too much of its own stuff set up is still
+declared "not a fresh server" and no setup is offered at all.
 """
 
 from __future__ import annotations
@@ -119,6 +124,7 @@ class Compatibility:
     foreign_channels: list[str] = field(default_factory=list)
     foreign_roles: list[str] = field(default_factory=list)
     already_installed: bool = False
+    fully_installed: bool = False   # a completed /st happened before — /st is one-time, this blocks a re-run
     ok: bool = False
     headline: str = ""
 
@@ -136,14 +142,22 @@ def check_compatibility(guild: discord.Guild) -> Compatibility:
     out.foreign_roles = foreign_roles
     out.already_installed = bool(cfg.get("format")) or any(
         c.name in (CAT_ORGCOM, CAT_GA, CAT_PLAY, CAT_INFO, CAT_SECURITY) for c in guild.categories)
+    out.fully_installed = bool(cfg.get("installed"))
 
     too_many_channels = len(foreign_ch) > MAX_FOREIGN_CHANNELS
     too_many_roles = len(foreign_roles) > MAX_FOREIGN_ROLES
     too_many_members = len(human_members) > MAX_NON_BOT_MEMBERS
 
     structure = Check("compat", "Checking server compatibility")
-    if out.already_installed:
-        structure.state, structure.detail = "ok", "KAMLA structure found — setup will resume and only add what is missing"
+    if out.fully_installed:
+        # /st is one-time per server. A guild the bot was kicked from and re-added to still has all its
+        # channels/roles/config intact (Discord doesn't touch them when a bot leaves), so KAMLA keeps working
+        # normally here — this only blocks running /st itself again.
+        structure.state, structure.detail = "failed", "KAMLA has already been fully set up here — /st can only be used once per server"
+    elif out.already_installed:
+        # A previous /st started but never finished (e.g. interrupted mid-build): resuming is still allowed,
+        # since nothing here should be wiped — it's not a second, separate install.
+        structure.state, structure.detail = "ok", "An earlier /st did not finish — setup will resume and only add what is missing"
     elif too_many_channels or too_many_roles or too_many_members:
         structure.state = "failed"
         bits = []
@@ -168,6 +182,8 @@ def check_compatibility(guild: discord.Guild) -> Compatibility:
     out.ok = all(c.state == "ok" for c in out.checks)
     if out.ok:
         out.headline = "✅ Safe to install."
+    elif out.fully_installed:
+        out.headline = "⛔ KAMLA is already fully set up in this server. `/st` can only be used once per server."
     elif structure.state == "failed":
         out.headline = ("⛔ This server already has too much of its own stuff set up (channels, roles, or members). "
                         "**KAMLA recommends a fresh server** — it will not wipe or restructure an existing one, so "
@@ -420,7 +436,7 @@ _running: set[int] = set()
 async def run_install(guild: discord.Guild, channel, user: discord.abc.User, setup_data: dict) -> None:
     """Check → (if safe) build with live, accurate progress in `channel` (server-status)."""
     from server_builder import (build_server, building_job, capacity_problem_fresh_build, attach_tracker,
-                                detach_tracker, BuildInProgress, BuildIncomplete)
+                                detach_tracker, wipe_pre_install_channels, BuildInProgress, BuildIncomplete)
     from setup_cog import _assign_creator_role
     fmt, rooms = setup_data["format"], setup_data["rooms"]
 
@@ -446,6 +462,12 @@ async def run_install(guild: discord.Guild, channel, user: discord.abc.User, set
         attach_tracker(guild, tracker)
         try:
             async with building_job(guild):
+                if not compat.already_installed:
+                    # Genuinely fresh server (never a resume of an interrupted install) — clear out whatever
+                    # handful of leftover channels exist before building. Safe to do inside building_job: that
+                    # suppresses the anti-sabotage auto-restore guard for the duration (see main.py's
+                    # on_guild_channel_delete), so this deletion is never mistaken for someone tampering.
+                    await wipe_pre_install_channels(guild)
                 report = await build_server(
                     guild=guild, fmt=fmt, rooms=rooms, timezone=setup_data["timezone"],
                     tournament_name=setup_data["tournament_name"], creator_id=user.id)

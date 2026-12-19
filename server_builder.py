@@ -11,6 +11,7 @@ from config import (
 from ratelimit import bulk, classify, describe, Kind
 import naming
 from naming import (
+    CH_CONFIG, CH_STATUS,
     CAT_ORGCOM, CAT_GA, CAT_PLAY, CAT_INFO, CAT_SECURITY, CH_SECURITY, CH_SETTINGS, CH_ORG, CH_DOCUMENT, VC_ORG,
     VC_CONTROL, CH_GA_TEXT, CH_MOTION, CH_ANNOUNCEMENT, CH_BREAK, CH_MATCHUP, CH_BALLOT, CH_POLL, CH_YES_NO, VC_GA,
     VC_CLASH, CH_TTT, CH_RPS, CH_TOSS, CH_SCHEDULE, CH_FORMS, CH_DEBATER_BRIEF, CH_JUDGE_BRIEF, CH_EQUITY_BRIEF,
@@ -697,6 +698,28 @@ def _room_voice_ow(guild, roles, *, hide_from=(), no_speak=()):
             stream=can_speak,
         )
     return ow
+
+
+async def wipe_pre_install_channels(guild: discord.Guild) -> list[str]:
+    """Called once, right before the very first (and only) /st build on a genuinely fresh server — never on a
+    resumed/incomplete install (see installer.check_compatibility: already_installed skips this entirely, so an
+    interrupted build's partial progress is never touched). Deletes every channel and category already in the
+    guild (the handful of Discord's own defaults, or anything organisers added before running /st) except
+    KAMLA's own kamla-config/server-status, which must survive since they hold the install's own state. Channels
+    are deleted before their (now-empty) categories. Best-effort per item: one failure never aborts the rest."""
+    keep = {CH_CONFIG, CH_STATUS}
+    category_ids = {c.id for c in guild.categories}
+    channels = [c for c in guild.channels if c.name not in keep and c.id not in category_ids]
+    categories = [c for c in guild.categories if c.name not in keep]
+    deleted = []
+    for c in channels + categories:
+        try:
+            await bulk.run(lambda c=c: c.delete(reason="KAMLA: clearing a fresh server before its one-time /st"),
+                          label=f"wipe {c.name}")
+            deleted.append(c.name)
+        except Exception as e:  # noqa: BLE001 - best effort; a stray channel KAMLA can't delete shouldn't block setup
+            log.warning("Could not delete pre-install channel/category %r in guild %s: %s", c.name, guild.id, describe(e))
+    return deleted
 
 
 async def build_server(guild, fmt, rooms, timezone, tournament_name, creator_id, progress=None) -> BuildReport:

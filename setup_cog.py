@@ -10,8 +10,10 @@ log = logging.getLogger("kamla.setup")
 
 # is_organiser / bot_is_in_guild / not_a_member_message live in config.py and are re-exported here so existing
 # `setup_cog.is_organiser(...)` references keep working.
-# The installation itself (checks, progress, Create Now) lives in installer.py. There is no wipe and no /rebuild:
-# KAMLA never deletes existing channels or roles.
+# The installation itself (checks, progress, Create Now) lives in installer.py. /st is one-time per server: on a
+# genuinely fresh server it clears out whatever few leftover channels exist before building (installer.py /
+# server_builder.wipe_pre_install_channels); once KAMLA has fully installed, /st refuses to run again — see
+# check_compatibility's fully_installed check. It never touches an already-installed server's channels or roles.
 
 
 async def authorize_installer_or_owner(interaction: discord.Interaction) -> str | None:
