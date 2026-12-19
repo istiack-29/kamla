@@ -1,8 +1,8 @@
 """
 nickname_cog.py — keeps a role tag at the start of every member's nickname.
 
-    [O] ORG   [CA] CAP   [T] TABBY   [E] EQUITY
-    [J] INVITED / INDEPENDENT ADJUDICATOR   [D] DEBATER   [V] VISITOR
+    [O] ORG   [CA] CAP   [T] TABBY   [E] EQUITY   [DCA] DCA
+    [J] INVITED ADJUDICATOR   [IA&T] INDEPENDENT OR TRAINEE ADJUDICATOR   [D] DEBATER   [V] VISITOR
 
 * Automatic: whenever a member's roles (or nickname) change, the tag is re-applied.
   Changes are debounced per member, so the role swap KAMLA performs (remove old role,
@@ -35,12 +35,13 @@ PRIORITY = [
     ("CAP", "[CA]"),
     ("TABBY", "[T]"),
     ("EQUITY", "[E]"),
-    ("INDEPENDENT ADJUDICATOR", "[J]"),
+    ("DCA", "[DCA]"),
     ("INVITED ADJUDICATOR", "[J]"),
+    ("INDEPENDENT OR TRAINEE ADJUDICATOR", "[IA&T]"),
     ("DEBATER", "[D]"),
     ("VISITOR", "[V]"),
 ]
-_PREFIX_RE = re.compile(r"^\s*\[(?:O|CA|T|E|J|D|V)\]\s*")
+_PREFIX_RE = re.compile(r"^\s*\[(?:O|CA|T|E|DCA|J|IA&T|D|V)\]\s*")
 MAX_NICK = 32
 DEBOUNCE_SECONDS = 2.0
 STARTUP_DELAY = 30.0          # let the bot settle before the start-up reconcile

@@ -18,8 +18,8 @@ from ratelimit import notify
 log = logging.getLogger("kamla.allin")
 
 # Roles that may NOT use All-In. Anybody else who holds at least one role may (ORG, CAP, TABBY, EQUITY, INVITED
-# ADJUDICATOR, INDEPENDENT ADJUDICATOR and any other role the server has added). The server owner / an
-# Administrator keeps the access the feature always had, unless they also hold one of these roles.
+# ADJUDICATOR, INDEPENDENT OR TRAINEE ADJUDICATOR, DCA and any other role the server has added). The server
+# owner / an Administrator keeps the access the feature always had, unless they also hold one of these roles.
 EXCLUDED_ROLES = frozenset({"VISITOR", "DEBATER"})
 
 PREP_KEYWORDS = {"PREP"}

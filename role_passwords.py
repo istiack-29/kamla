@@ -2,9 +2,8 @@
 
 KAMLA and VISITOR are never password-gated: KAMLA's own role is never handed to a member, and everyone becomes
 VISITOR automatically on join (see main.py's on_member_join). Every other tournament
-role — ORG, CAP, TABBY, EQUITY, INVITED ADJUDICATOR, INDEPENDENT ADJUDICATOR, DEBATER (plus any later addition
-to KAMLA_ROLE_NAMES, e.g. DCA) — needs its password confirmed once, each time someone picks it from the Get
-Role menu (roles_cog.py).
+role — ORG, CAP, TABBY, EQUITY, INVITED ADJUDICATOR, INDEPENDENT OR TRAINEE ADJUDICATOR, DCA, DEBATER — needs
+its password confirmed once, each time someone picks it from the Get Role menu (roles_cog.py).
 
 Passwords are generated once per role (the first time /st creates that role) and kept ONLY in the hidden
 kamla-config channel, under cfg["role_passwords"] — never posted anywhere the server itself can see. The server

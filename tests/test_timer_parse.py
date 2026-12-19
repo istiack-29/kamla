@@ -186,7 +186,7 @@ def allin_state(monkeypatch):
 
 @pytest.mark.parametrize("roles,allowed", [
     (["ORG"], True), (["CAP"], True), (["TABBY"], True), (["EQUITY"], True), (["INVITED ADJUDICATOR"], True),
-    (["INDEPENDENT ADJUDICATOR"], True), (["Some Custom Role"], True),
+    (["INDEPENDENT OR TRAINEE ADJUDICATOR"], True), (["Some Custom Role"], True),
     (["VISITOR"], False), (["DEBATER"], False),
     (["ORG", "DEBATER"], False), (["Some Custom Role", "visitor"], False),
     ([], False),

@@ -41,8 +41,8 @@ def make_member(guild, uid, roles=(), nick=None, name="alice", global_name=None,
 
 
 @pytest.mark.parametrize("role,tag", [
-    ("ORG", "[O]"), ("EQUITY", "[E]"), ("TABBY", "[T]"), ("CAP", "[CA]"),
-    ("INVITED ADJUDICATOR", "[J]"), ("INDEPENDENT ADJUDICATOR", "[J]"),
+    ("ORG", "[O]"), ("EQUITY", "[E]"), ("TABBY", "[T]"), ("CAP", "[CA]"), ("DCA", "[DCA]"),
+    ("INVITED ADJUDICATOR", "[J]"), ("INDEPENDENT OR TRAINEE ADJUDICATOR", "[IA&T]"),
     ("VISITOR", "[V]"), ("DEBATER", "[D]"),
 ])
 def test_each_role_gets_its_tag(role, tag):
@@ -64,8 +64,8 @@ def test_most_senior_role_wins():
 
 def test_length_never_exceeds_32():
     g = make_guild()
-    m = make_member(g, 1, ["INDEPENDENT ADJUDICATOR"], name="x" * 60)
-    assert len(nc.desired_nick(m)) == 32 and nc.desired_nick(m).startswith("[J] ")
+    m = make_member(g, 1, ["INDEPENDENT OR TRAINEE ADJUDICATOR"], name="x" * 60)
+    assert len(nc.desired_nick(m)) == 32 and nc.desired_nick(m).startswith("[IA&T] ")
 
 
 def test_losing_all_roles_removes_the_tag():

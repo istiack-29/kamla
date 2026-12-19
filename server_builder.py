@@ -33,7 +33,8 @@ ROLE_CONFIG = [
     {"name": "TABBY",                  "color": discord.Color.yellow(),     "staff": True,  "hoist": True},
     {"name": "EQUITY",                 "color": discord.Color.green(),      "staff": True,  "hoist": True},
     {"name": "INVITED ADJUDICATOR",    "color": discord.Color.blue(),       "staff": False, "hoist": True},
-    {"name": "INDEPENDENT ADJUDICATOR","color": discord.Color.purple(),     "staff": False, "hoist": True},
+    {"name": "INDEPENDENT OR TRAINEE ADJUDICATOR", "color": discord.Color.purple(), "staff": False, "hoist": True},
+    {"name": "DCA",                    "color": discord.Color.dark_purple(),"staff": False, "hoist": True},
     {"name": "DEBATER",                "color": discord.Color.teal(),       "staff": False, "hoist": True},
     {"name": "VISITOR",                "color": discord.Color.light_grey(), "staff": False, "hoist": False},
 ]

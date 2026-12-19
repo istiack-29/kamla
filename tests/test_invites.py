@@ -38,7 +38,7 @@ class TrackGuild(FakeGuild):
 
 
 KEY_TO_ROLE = {"org": "ORG", "captain": "CAP", "tabby": "TABBY", "equity": "EQUITY",
-              "invited": "INVITED ADJUDICATOR", "independent": "INDEPENDENT ADJUDICATOR",
+              "invited": "INVITED ADJUDICATOR", "independent": "INDEPENDENT OR TRAINEE ADJUDICATOR",
               "debater": "DEBATER", "visitor": "VISITOR"}
 
 
@@ -107,7 +107,7 @@ async def test_member_joining_via_each_fallback_link_gets_that_role():
     people = [member(g, i) for i in range(1, len(keys) + 1)]
     for key, who in zip(keys, people):
         await joined_via(cog, g, rows[key]["code"], [who])
-    expected = [["ORG"], ["CAP"], ["TABBY"], ["EQUITY"], ["INVITED ADJUDICATOR"], ["INDEPENDENT ADJUDICATOR"],
+    expected = [["ORG"], ["CAP"], ["TABBY"], ["EQUITY"], ["INVITED ADJUDICATOR"], ["INDEPENDENT OR TRAINEE ADJUDICATOR"],
                 ["DEBATER"], ["VISITOR"]]
     assert [p.granted for p in people] == expected
     assert all(len(p.roles) == 1 for p in people)                    # never more than one role

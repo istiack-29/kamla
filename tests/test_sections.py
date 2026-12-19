@@ -44,7 +44,8 @@ async def test_get_role_panel_is_posted_with_the_select_menu():
     assert "Get Your Role" in msg.embed.title
     text = "\n".join(f.value for f in msg.embed.fields)
     # Visitor and KAMLA are never offered here (Visitor is automatic on join — see members_cog.py).
-    for label in ("Org", "Cap", "Tabby", "Equity", "Invited Adjudicator", "Independent Adjudicator", "Debater"):
+    for label in ("Org", "Cap", "Tabby", "Equity", "Invited Adjudicator", "Independent or Trainee Adjudicator",
+                 "Deputy Core Adjudicator", "Debater"):
         assert label in text                                  # a clear description for every self-service role
     for excluded in ("Visitor", "KAMLA", "Community Partner"):
         assert excluded not in text

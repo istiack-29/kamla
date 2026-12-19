@@ -62,10 +62,12 @@ def said(i):
 
 
 def guild_roles():
-    return [role(n) for n in ("ORG", "CAP", "TABBY", "EQUITY", "INVITED ADJUDICATOR", "INDEPENDENT ADJUDICATOR", "DEBATER", "VISITOR")]
+    return [role(n) for n in ("ORG", "CAP", "TABBY", "EQUITY", "INVITED ADJUDICATOR",
+                              "INDEPENDENT OR TRAINEE ADJUDICATOR", "DCA", "DEBATER", "VISITOR")]
 
 
-PASSWORD_NAMES = ("ORG", "CAP", "TABBY", "EQUITY", "INVITED ADJUDICATOR", "INDEPENDENT ADJUDICATOR", "DEBATER")
+PASSWORD_NAMES = ("ORG", "CAP", "TABBY", "EQUITY", "INVITED ADJUDICATOR", "INDEPENDENT OR TRAINEE ADJUDICATOR",
+                  "DCA", "DEBATER")
 
 
 @pytest.mark.parametrize("name", PASSWORD_NAMES)

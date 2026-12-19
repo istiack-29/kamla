@@ -40,7 +40,7 @@ def kamla_roles(g):
 async def test_no_role_has_administrator_or_create_invite():
     g = FakeGuild()
     await build(g)
-    assert len(kamla_roles(g)) == 8
+    assert len(kamla_roles(g)) == 9
     for r in kamla_roles(g):
         assert not r.permissions.administrator, r.name
         assert not r.permissions.create_instant_invite, r.name
@@ -55,7 +55,7 @@ async def test_organisers_keep_their_facilities_others_do_not():
     for staff in ("ORG", "CAP", "TABBY", "EQUITY"):
         p = by[staff]
         assert p.manage_messages and p.move_members and p.mute_members and p.deafen_members and p.priority_speaker
-    for other in ("INVITED ADJUDICATOR", "INDEPENDENT ADJUDICATOR", "DEBATER", "VISITOR"):
+    for other in ("INVITED ADJUDICATOR", "INDEPENDENT OR TRAINEE ADJUDICATOR", "DCA", "DEBATER", "VISITOR"):
         p = by[other]
         assert not (p.manage_messages or p.move_members or p.mute_members or p.mention_everyone)
         assert p.view_channel and p.connect and p.speak and p.send_messages        # ordinary member abilities
