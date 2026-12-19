@@ -339,6 +339,201 @@ def _html_to_text(value: Any) -> str:
     return html.unescape(_TAG_RE.sub("", text))
 
 
+@dataclass
+class ParticipantIdentity:
+    """What Tabbycat's own /me endpoint says about whoever a private-URL key belongs to (2.10+ 'Participant
+    identification through private URL keys'). kind is 'adjudicator' or 'speaker' — Tabbycat issues one key per
+    person, never per team, so a debater's key always identifies one speaker (their team is looked up from
+    there). Fields Tabbycat doesn't send for this kind of participant are left at their default."""
+    kind: str                       # "adjudicator" | "speaker"
+    participant_id: int
+    name: str
+    team_name: str = ""             # speakers only
+    team_emoji: str = ""            # speakers only (from the team's own emoji field — see names() above)
+    url_key: str = ""               # echoed back so callers don't have to hold onto it separately
+    raw: dict = field(default_factory=dict)   # the full /me response, for anything not modelled above
+
+
+class TabbycatParticipantClient:
+    """A second, much smaller client for the *participant*-scoped part of the Tabbycat API — everything a
+    debater or adjudicator can do with their own private-URL key, as opposed to TabbycatClient's organiser/token
+    view of the whole tournament. Kept entirely separate from TabbycatClient (different auth scheme, and this one
+    can also POST) rather than bolted on, so the heavily-used read-only admin client is never put at risk by this.
+
+    Auth: 'Authorization: Key {url_key}' (+ 'X-Passcode: {passcode}' when the tournament also uses passcodes —
+    harmless to always send if we have one, Tabbycat ignores it when passcodes are off). Same network safety
+    rules as TabbycatClient (validate_base_url, SafeResolver, no redirects, bounded size/timeout).
+    """
+
+    def __init__(self, base_url: str, slug: str, url_key: str, passcode: str = "", *,
+                 allow_insecure: bool = False, timeout: float = 15.0) -> None:
+        self._insecure = allow_insecure
+        self.base = validate_base_url(base_url, allow_insecure=allow_insecure)
+        self.slug = validate_slug(slug)
+        self.url_key = (url_key or "").strip()
+        if not self.url_key:
+            raise TabbycatError("config", "No private URL key was given.")
+        self._passcode = (passcode or "").strip()
+        self._timeout = timeout
+        self._session: Optional[aiohttp.ClientSession] = None
+        self._sem = asyncio.Semaphore(2)
+        self._host = urlparse(self.base).netloc
+
+    @property
+    def root(self) -> str:
+        return f"/api/v1/tournaments/{self.slug}"
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            headers = {"Accept": "application/json", "Content-Type": "application/json",
+                      "User-Agent": "KAMLA-Discord-Bot/1.0", "Authorization": f"Key {self.url_key}"}
+            if self._passcode:
+                headers["X-Passcode"] = self._passcode
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(resolver=SafeResolver(allow_private=self._insecure), limit=4),
+                timeout=aiohttp.ClientTimeout(total=self._timeout),
+                headers=headers,
+            )
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
+    def _rebase(self, path: str) -> str:
+        parsed = urlparse(path)
+        if parsed.netloc and parsed.netloc != self._host:
+            raise TabbycatError("badresponse", "The Tabbycat site returned a link to a different host; ignored.")
+        full_path = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+        return self.base + full_path if full_path.startswith("/") else self.base + "/" + full_path
+
+    async def _request(self, method: str, path: str, json_body: Optional[dict] = None) -> Any:
+        url = self._rebase(path)
+        async with self._sem:
+            for attempt in (1, 2):
+                try:
+                    async with self._get_session().request(method, url, json=json_body,
+                                                           allow_redirects=False) as resp:
+                        status = resp.status
+                        if status == 429 and attempt == 1:
+                            wait = min(float(resp.headers.get("Retry-After", "2") or 2), 5.0)
+                            await asyncio.sleep(wait)
+                            continue
+                        body = await resp.content.read(MAX_BYTES + 1)
+                        if len(body) > MAX_BYTES:
+                            raise TabbycatError("badresponse", "The Tabbycat response was too large.")
+                        parsed_body: Any = None
+                        if body:
+                            try:
+                                parsed_body = json.loads(body)
+                            except ValueError:
+                                parsed_body = None
+                        if 300 <= status < 400:
+                            raise TabbycatError("config", "The Tabbycat site redirected the request. "
+                                                          "Use the final https:// address of the site.")
+                        if status in (401, 403):
+                            raise TabbycatError("auth", "This private URL key (or passcode) was not accepted by "
+                                                        "Tabbycat — it may be wrong, expired, or private-URL "
+                                                        "submissions may be turned off for this tournament.")
+                        if status == 404:
+                            raise TabbycatError("notfound", "Tabbycat has nothing at that address for this key.")
+                        if status == 429:
+                            raise TabbycatError("ratelimit", "The Tabbycat site is rate limiting requests. Try again shortly.")
+                        if status >= 500:
+                            raise TabbycatError("server", f"The Tabbycat site had an error (HTTP {status}).")
+                        if status not in (200, 201, 204):
+                            detail = _error_detail(parsed_body) or f"Tabbycat rejected this (HTTP {status})."
+                            raise TabbycatError("badresponse", detail)
+                        if parsed_body is None and status != 204 and body:
+                            raise TabbycatError("badresponse", "The site did not return JSON — is this a Tabbycat URL?")
+                        return parsed_body
+                except TabbycatError:
+                    raise
+                except asyncio.TimeoutError:
+                    raise TabbycatError("network", "The Tabbycat site took too long to respond.")
+                except (aiohttp.ClientError, OSError) as exc:
+                    log.warning("Tabbycat participant request failed (%s)", type(exc).__name__)
+                    raise TabbycatError("network", "Could not reach the Tabbycat site (or its address is not allowed).")
+            raise TabbycatError("ratelimit", "The Tabbycat site is rate limiting requests. Try again shortly.")
+
+    async def _get(self, path: str) -> Any:
+        return await self._request("GET", path)
+
+    async def _post(self, path: str, body: dict) -> Any:
+        return await self._request("POST", path, body)
+
+    # -- identity ----------------------------------------------------------------
+
+    @_safe_parse
+    async def identify(self) -> ParticipantIdentity:
+        """GET /me — confirms the key is valid and says who it belongs to. Tabbycat issues private-URL keys per
+        speaker or per adjudicator, never per team, so a debater's key always resolves to one speaker."""
+        data = await self._get(self.root + "/me")
+        if not isinstance(data, dict):
+            raise TabbycatError("badresponse", "Tabbycat's /me response wasn't in the expected shape.")
+        kind = "adjudicator" if ("adjudicator" in data or data.get("adjudicatorId") is not None) else "speaker"
+        name = clean_text(data.get("name") or data.get("adjudicator", {}).get("name") if isinstance(data.get("adjudicator"), dict) else data.get("name") or "")
+        team_name, team_emoji = "", ""
+        team = data.get("team")
+        if isinstance(team, dict):
+            team_name = clean_text(team.get("short_name") or team.get("long_name") or team.get("reference") or "")
+            team_emoji = clean_text(team.get("emoji") or "")
+        pid = data.get("speakerId") or data.get("adjudicatorId") or data.get("id") or 0
+        return ParticipantIdentity(kind=kind, participant_id=int(pid) if pid else 0, name=name or "Unknown",
+                                  team_name=team_name, team_emoji=team_emoji, url_key=self.url_key, raw=data)
+
+    # -- ballots -------------------------------------------------------------------
+
+    @_safe_parse
+    async def my_ballots(self) -> list[dict]:
+        """GET /me/ballots — the ballot(s) this key's owner is currently expected to submit (only ever
+        non-empty for an adjudicator who is chairing or on the panel of a debate with its draw released).
+        Returned as raw dicts: Tabbycat's exact ballot JSON shape is intentionally not re-modelled here, since
+        it already matches what POST /me/ballots expects back — round-trip it rather than guess at a schema."""
+        data = await self._get(self.root + "/me/ballots")
+        return data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+
+    @_safe_parse
+    async def submit_ballot(self, ballot: dict) -> dict:
+        """POST /me/ballots — submit a ballot as this key's owner. `ballot` should be a (possibly edited) object
+        as returned by my_ballots(), per Tabbycat's own private-URL ballot submission contract."""
+        data = await self._post(self.root + "/me/ballots", ballot)
+        return data if isinstance(data, dict) else {}
+
+    # -- feedback -------------------------------------------------------------------
+
+    @_safe_parse
+    async def feedback_targets(self) -> list[dict]:
+        """GET /me/feedback — who this key's owner currently owes feedback to (and/or already has, depending on
+        how Tabbycat answers this for the given participant kind). Raw dicts, same reasoning as my_ballots()."""
+        data = await self._get(self.root + "/me/feedback")
+        return data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+
+    @_safe_parse
+    async def submit_feedback(self, feedback: dict) -> dict:
+        """POST /me/feedback — submit one feedback response as this key's owner."""
+        data = await self._post(self.root + "/me/feedback", feedback)
+        return data if isinstance(data, dict) else {}
+
+
+def _error_detail(parsed_body: Any) -> str:
+    """Best-effort human-readable message out of a DRF-style error body ({"detail": "..."} or
+    {"field": ["msg"]}), for surfacing *why* Tabbycat rejected a submission instead of just the HTTP code."""
+    if isinstance(parsed_body, dict):
+        if isinstance(parsed_body.get("detail"), str):
+            return parsed_body["detail"]
+        bits = []
+        for field_name, msgs in parsed_body.items():
+            if isinstance(msgs, list) and msgs:
+                bits.append(f"{field_name}: {msgs[0]}")
+            elif isinstance(msgs, str):
+                bits.append(f"{field_name}: {msgs}")
+        if bits:
+            return "; ".join(bits[:3])
+    return ""
+
+
 class TabbycatClient:
     def __init__(self, base_url: str, slug: str, token: str = "", *, allow_insecure: bool = False,
                  timeout: float = 15.0) -> None:
