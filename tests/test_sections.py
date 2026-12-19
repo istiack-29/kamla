@@ -43,8 +43,7 @@ async def test_get_role_panel_is_posted_with_the_select_menu():
     assert isinstance(msg.view, roles_cog.RoleSelectView)
     assert "Get Your Role" in msg.embed.title
     text = "\n".join(f.value for f in msg.embed.fields)
-    # Visitor, KAMLA and Community Partner are never offered here (Visitor is automatic on join — see
-    # members_cog.py — and Community Partner is the hidden developer role — devaccess.py).
+    # Visitor and KAMLA are never offered here (Visitor is automatic on join — see members_cog.py).
     for label in ("Org", "Cap", "Tabby", "Equity", "Invited Adjudicator", "Independent Adjudicator", "Debater"):
         assert label in text                                  # a clear description for every self-service role
     for excluded in ("Visitor", "KAMLA", "Community Partner"):

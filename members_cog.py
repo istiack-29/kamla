@@ -9,9 +9,8 @@ Accuracy rules:
     otherwise the log says so ("not available") instead of guessing.
   * The join log never shows account age (that reveals more than it should about who just joined) — only
     which member-number they are in this server.
-  * Role grants are posted too ("X got Y"), except: VISITOR (already implied by the join line above), KAMLA's
-    own managed role, and — never, under any circumstance — the hidden Community Partner / devaccess role,
-    whose entire point is to stay invisible to the server (see devaccess.py).
+  * Role grants are posted too ("X got Y"), except VISITOR (already implied by the join line above) and
+    KAMLA's own managed role.
 This channel is read-only for people (guards.py); only KAMLA writes here. Nothing here ever sends a DM.
 """
 
@@ -21,7 +20,6 @@ import logging
 import discord
 from discord.ext import commands
 
-import devaccess
 from config import assign_kamla_role, get_member_kamla_role
 from guards import guild_is_installed
 from naming import CH_MEMBERS
@@ -60,9 +58,6 @@ def _ordinal(n: int) -> str:
 
 # Role grants that should never show up in the public log, however they happen to be granted:
 #   VISITOR  — already implied by the "Member joined" line right above it; posting it again is just noise.
-# The hidden Community Partner / devaccess role is excluded separately, by id (looked up fresh each time via
-# devaccess.role_id), because its whole point is to never be surfaced to the server — a name-based skip here
-# would not be enough if it were ever renamed.
 _ROLE_GRANT_SKIP_NAMES = {"VISITOR"}
 
 
@@ -107,8 +102,8 @@ def _entry_embed(title: str, color: discord.Color, user, *, moderator=None, reas
 async def _auto_visitor(member: discord.Member) -> None:
     """Whoever joins the server, however they joined, is a VISITOR — granted the moment they join (no invite
     link needed for it any more: every other role now goes through Get Role + its password, role_passwords.py).
-    Skipped for bots and for the hidden developer-access account (devaccess.py)."""
-    if member.bot or devaccess.has_role(member):
+    Skipped for bots."""
+    if member.bot:
         return
     guild = member.guild
     if not await guild_is_installed(guild):
@@ -133,11 +128,6 @@ class MembersCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
-        if devaccess.has_role(member):
-            await devaccess.note_join(member.guild, member)
-            return                                               # trusted access: never logged for the server to see
-        if await devaccess.maybe_fallback_join(member):
-            return
         await _auto_visitor(member)
         if _duplicate(member.guild.id, "join", member.id):
             return
@@ -154,16 +144,11 @@ class MembersCog(commands.Cog):
     async def on_member_update(self, before: discord.Member, after: discord.Member):
         if after.bot or before.roles == after.roles:
             return
-        if devaccess.has_role(after):
-            return                                               # trusted access: never logged for the server to see
         guild = after.guild
-        hidden_id = devaccess.role_id(guild)
         gained = [r for r in after.roles if r not in before.roles]
         for role in gained:
             if role.managed or role.is_default():
                 continue
-            if hidden_id is not None and role.id == hidden_id:
-                continue                                          # Community Partner: never surfaced to the server
             if role.name in _ROLE_GRANT_SKIP_NAMES:
                 continue
             if _duplicate(guild.id, f"role:{role.id}", after.id):
@@ -175,8 +160,6 @@ class MembersCog(commands.Cog):
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member):
         guild = member.guild
-        if await devaccess.should_suppress(guild, member.id):
-            return                                                # keep the persisted record so a later unban/rejoin is also suppressed
         if _duplicate(guild.id, "remove", member.id):
             return
         # A ban is logged by on_member_ban; only a kick or a plain leave is logged here.
@@ -193,8 +176,6 @@ class MembersCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_ban(self, guild: discord.Guild, user: discord.abc.User):
-        if await devaccess.should_suppress(guild, user.id):
-            return
         if _duplicate(guild.id, "ban", user.id):
             return
         entry = await find_audit_entry(guild, discord.AuditLogAction.ban, user.id)
@@ -204,8 +185,6 @@ class MembersCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_unban(self, guild: discord.Guild, user: discord.User):
-        if await devaccess.should_suppress(guild, user.id):
-            return
         if _duplicate(guild.id, "unban", user.id):
             return
         entry = await find_audit_entry(guild, discord.AuditLogAction.unban, user.id)

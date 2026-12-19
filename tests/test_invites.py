@@ -1,8 +1,8 @@
 """Fallback tracking of role links that Discord would not create with a role (invite_roles_cog).
 
-Independent of how an invite_roles config entry gets created (that used to be the retired 🔗︱links channel;
-now it is only devaccess.py's single admin-access invite when Discord refuses the native role grant) — this
-file drives invite_roles_cog directly against hand-built config entries, the way it is actually used today."""
+Independent of how an invite_roles config entry gets created (that used to be the retired 🔗︱links channel) —
+this file drives invite_roles_cog directly against hand-built config entries, the way it is actually used
+today."""
 import asyncio
 import types
 
@@ -44,8 +44,7 @@ KEY_TO_ROLE = {"org": "ORG", "captain": "CAP", "tabby": "TABBY", "equity": "EQUI
 
 async def setup_guild():
     """A fresh guild with one non-native (fallback-tracked) invite per tournament role, plus one plain invite
-    ('kamla') that grants no role at all — mirroring devaccess.py's admin-access invite when Discord refuses
-    the native role grant, and the roleless KAMLA/visitor invites from links_cog.py, respectively."""
+    ('kamla') that grants no role at all — mirroring the roleless KAMLA/visitor invites from links_cog.py."""
     g = TrackGuild()
     rows = {}
     invite_roles = {}
@@ -57,7 +56,7 @@ async def setup_guild():
     kamla_inv = g._new()                                                   # roleless: never registered for tracking
     rows["kamla"] = {"code": kamla_inv.code}
     ir.config_manager.data[g.id] = {"invite_roles": invite_roles}
-    await ir._snapshot(g)                                                 # arm tracking, as devaccess.py does
+    await ir._snapshot(g)                                                 # arm tracking
     ir._tracked.add(g.id)
     return g, rows
 

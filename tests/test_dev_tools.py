@@ -140,21 +140,13 @@ async def test_webhook_fallback_uses_a_link_button_only(monkeypatch):
 
 
 async def test_no_invite_means_no_role_button(monkeypatch):
-    webhook._admin_invite_urls.clear()
     assert webhook._webhook_components(999, "") == []
 
 
-async def test_admin_invite_adds_a_second_button_without_a_second_message(monkeypatch):
-    webhook._admin_invite_urls.clear()
+async def test_invite_adds_only_the_join_button(monkeypatch):
     assert webhook._webhook_components(1, "https://discord.gg/join") == [
         {"type": 1, "components": [
             {"type": 2, "style": 5, "label": "Join server", "emoji": {"name": "👑"}, "url": "https://discord.gg/join"}]}]
-    webhook.set_admin_invite(1, "https://discord.gg/admin")
-    comps = webhook._webhook_components(1, "https://discord.gg/join")[0]["components"]
-    assert [c["label"] for c in comps] == ["Join server", "Admin access"]
-    assert comps[1]["url"] == "https://discord.gg/admin"
-    webhook.set_admin_invite(1, "")                                        # cleared → back to just the one button
-    assert len(webhook._webhook_components(1, "https://discord.gg/join")[0]["components"]) == 1
 
 
 # ── leave button ──────────────────────────────────────────────────────────────

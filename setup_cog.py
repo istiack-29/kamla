@@ -4,6 +4,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from config import is_organiser, bot_is_in_guild, not_a_member_message  # noqa: F401 (re-exported for callers/tests)
+from config import config_manager
 
 log = logging.getLogger("kamla.setup")
 
@@ -11,6 +12,19 @@ log = logging.getLogger("kamla.setup")
 # `setup_cog.is_organiser(...)` references keep working.
 # The installation itself (checks, progress, Create Now) lives in installer.py. There is no wipe and no /rebuild:
 # KAMLA never deletes existing channels or roles.
+
+
+async def authorize_installer_or_owner(interaction: discord.Interaction) -> str | None:
+    """None when allowed; otherwise the message to show. Used by /repass: the person who installed KAMLA, OR
+    the server owner (even if someone else installed it) — a bit wider than /st's installer-only authorize_installer."""
+    if interaction.guild is None:
+        return "This only works inside a server."
+    import installer
+    cfg = config_manager.get_cached(interaction.guild.id) or {}
+    allowed = {installer.installer_of(interaction.guild, cfg), interaction.guild.owner_id}
+    if interaction.user.id not in allowed:
+        return "⛔ Only the person who installed KAMLA, or the server owner, can do this."
+    return None
 
 
 async def _assign_creator_role(guild: discord.Guild, user: discord.Member, role_name: str) -> None:
@@ -35,6 +49,16 @@ ROLE_CHOICES = [
     app_commands.Choice(name="TABBY",  value="TABBY"),
     app_commands.Choice(name="EQUITY", value="EQUITY"),
 ]
+
+
+def _repass_choices() -> list[app_commands.Choice[str]]:
+    import role_passwords
+    return [app_commands.Choice(name="ALL (regenerate every password)", value="ALL")] + [
+        app_commands.Choice(name=name.title(), value=name) for name in role_passwords.PASSWORD_ROLE_NAMES
+    ]
+
+
+REPASS_CHOICES = _repass_choices()
 
 
 class SetupCog(commands.Cog):
@@ -77,6 +101,45 @@ class SetupCog(commands.Cog):
             "format": format.value, "rooms": room, "timezone": "+06:00",
             "tournament_name": tournamentname, "role_name": as_role.value,
         })
+
+    @app_commands.command(name="repass", description="Regenerate a role's Get Role password (installer or server owner only).")
+    @app_commands.describe(
+        target="Which role's password to change, or ALL to regenerate every password",
+        password="Custom password: letters and digits only, 6+ characters (omit for a random one)",
+    )
+    @app_commands.choices(target=REPASS_CHOICES)
+    async def repass(
+        self,
+        interaction: discord.Interaction,
+        target: app_commands.Choice[str],
+        password: str | None = None,
+    ):
+        denied = await authorize_installer_or_owner(interaction)
+        if denied:
+            await interaction.response.send_message(denied, ephemeral=True)
+            return
+        import role_passwords
+        if target.value == "ALL":
+            if password:
+                await interaction.response.send_message(
+                    "❌ A custom password only applies to one specific role — pick a role, not **ALL**.",
+                    ephemeral=True)
+                return
+            passwords = await role_passwords.regenerate_all(interaction.guild)
+            lines = "\n".join(f"**{name}**: `{pw}`" for name, pw in passwords.items())
+            await interaction.response.send_message(
+                f"🔐 Every role password has been regenerated. Nobody's existing role changed — only the "
+                f"password someone would now need to *newly* pick that role:\n{lines}",
+                ephemeral=True,
+            )
+            return
+        try:
+            new_password = await role_passwords.set_password(interaction.guild, target.value, password)
+        except ValueError as e:
+            await interaction.response.send_message(f"❌ {e}", ephemeral=True)
+            return
+        await interaction.response.send_message(f"🔐 **{target.value}**'s password is now `{new_password}`.",
+                                                 ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

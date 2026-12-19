@@ -18,6 +18,38 @@ _active_timers: dict[int, asyncio.Task] = {}
 _QUIET = discord.AllowedMentions.none()
 _pens_tasks: set[asyncio.Task] = set()
 
+# Persisted (survives a restart, unlike _active_timers/TimerState) so that an orphaned timer's "Again" button
+# can still start a fresh timer of the same length, instead of only being able to tell the user it is lost.
+# cfg[LAST_TIMER_KEY] = {str(channel_id): {"total": seconds, "tz_mins": int, "tz_str": "+06:00"}}
+LAST_TIMER_KEY = "last_timers"
+
+
+async def _save_last_timer(channel, total: float, tz_mins: int, tz_str: str) -> None:
+    guild = getattr(channel, "guild", None)
+    if guild is None:
+        return
+    try:
+        cfg = await config_manager.get_config(guild)
+        last = dict(cfg.get(LAST_TIMER_KEY) or {})
+        last[str(channel.id)] = {"total": total, "tz_mins": tz_mins, "tz_str": tz_str}
+        await config_manager.update_config(guild, **{LAST_TIMER_KEY: last})
+    except Exception as e:  # noqa: BLE001 - best effort: never let this block a timer from starting
+        log.debug("Could not persist last-timer info for channel %s: %s", channel.id, describe(e))
+
+
+async def _last_timer(channel) -> dict | None:
+    """The most recently started timer's parameters for this channel, or None if KAMLA has never run one here
+    (or the config is unreadable)."""
+    guild = getattr(channel, "guild", None)
+    if guild is None:
+        return None
+    try:
+        cfg = await config_manager.get_config(guild)
+        return (cfg.get(LAST_TIMER_KEY) or {}).get(str(channel.id))
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read last-timer info for channel %s: %s", channel.id, describe(e))
+        return None
+
 # Module constants (tests shrink them so a "minute" takes a fraction of a second).
 MINUTE = 60.0
 PENS_DROP_DELAY = 15.0
@@ -427,7 +459,23 @@ class OrphanTimerView(discord.ui.View):
 
     @discord.ui.button(label="Again", emoji="🔁", style=discord.ButtonStyle.success, custom_id=AGAIN_ID)
     async def again_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._lost(interaction)
+        """Unlike Poi/Skip, Again CAN still work after a restart: _save_last_timer kept this channel's last
+        duration in the guild config (outside the lost in-memory TimerState), so we can start a fresh,
+        identical-length timer straight away instead of making the user retype the time."""
+        channel = interaction.channel
+        last = await _last_timer(channel)
+        if last is None:
+            await self._lost(interaction)
+            return
+        old = _active_timers.pop(channel.id, None)
+        if old and not old.done():
+            old.cancel()
+        total = last["total"]
+        task = asyncio.create_task(
+            _run_countdown(channel, interaction.user, total, last.get("tz_mins", 0), last.get("tz_str", "+00:00")))
+        _active_timers[channel.id] = task
+        await interaction.response.edit_message(
+            content=f"🔁 Starting another {title_for(total * 60.0 / MINUTE)} timer…", embed=None, view=None)
 
 
 async def _pens_drop(channel, starter) -> None:
@@ -452,6 +500,7 @@ async def _run_countdown(
     started_fmt = datetime.now(tz).strftime("%d-%m-%Y %H:%M:%S")
     tz_label = _tz_label(tz_str)
     total = float(total_seconds)
+    await _save_last_timer(channel, total, tz_offset_mins, tz_str)
 
     state = TimerState(channel, starter, total, started_fmt, tz_label, tz_offset_mins, tz_str)
     view = TimerView(state)

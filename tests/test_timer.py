@@ -306,16 +306,76 @@ async def test_live_buttons_use_fixed_ids_so_they_survive_a_restart():
     assert sorted(b.custom_id for b in view.children) == sorted([tc.PAUSE_ID, tc.SKIP_ID, tc.AGAIN_ID])
 
 
-@pytest.mark.parametrize("button", ["pause_btn", "skip_btn", "again_btn"])
-async def test_buttons_of_a_timer_lost_in_a_restart_explain_themselves(button):
+@pytest.mark.parametrize("button", ["pause_btn", "skip_btn"])
+async def test_pause_and_skip_of_a_timer_lost_in_a_restart_explain_themselves(button, monkeypatch):
+    from tests.fakes import FakeConfig
+    monkeypatch.setattr(tc, "config_manager", FakeConfig())           # no last-timer recorded for this channel
     view = tc.OrphanTimerView()
     i = mock.MagicMock()
     i.response.edit_message = mock.AsyncMock()
+    i.channel.guild.id = 1
     await getattr(view, button).callback(i)
     kwargs = i.response.edit_message.await_args.kwargs
     assert "restarted" in kwargs["content"] and kwargs["view"] is None
     assert {b.custom_id for b in view.children} == {tc.PAUSE_ID, tc.SKIP_ID, tc.AGAIN_ID}
     assert view.is_persistent()
+
+
+async def test_again_of_a_never_recorded_channel_still_explains_itself(monkeypatch):
+    from tests.fakes import FakeConfig
+    monkeypatch.setattr(tc, "config_manager", FakeConfig())
+    view = tc.OrphanTimerView()
+    i = mock.MagicMock()
+    i.response.edit_message = mock.AsyncMock()
+    i.channel.guild.id = 1
+    await view.again_btn.callback(i)
+    kwargs = i.response.edit_message.await_args.kwargs
+    assert "restarted" in kwargs["content"]
+
+
+async def test_again_after_a_restart_recovers_the_original_length(monkeypatch):
+    """The whole point of persisting last_timers: Again must still work after KAMLA restarts, instead of
+    dead-ending with 'send the time again'."""
+    from tests.fakes import FakeConfig, FakeGuild
+    cfg = FakeConfig()
+    monkeypatch.setattr(tc, "config_manager", cfg)
+    g = FakeGuild()
+    ch = Chan()
+    ch.guild = g
+    # Simulate an earlier (pre-restart) timer having run in this channel (0.5 == "5 minutes" at this test's
+    # scaled MINUTE, same convention as start(0.5) elsewhere in this file):
+    await tc._save_last_timer(ch, 0.5, 360, "+06:00")
+
+    view = tc.OrphanTimerView()
+    i = mock.MagicMock()
+    i.channel = ch
+    i.response.edit_message = mock.AsyncMock()
+    i.user = commander(uid=2)
+    await view.again_btn.callback(i)
+
+    assert ch.id in tc._active_timers
+    task = tc._active_timers.pop(ch.id)
+    kwargs = i.response.edit_message.await_args.kwargs
+    assert "restarted" not in kwargs["content"]
+    assert "5 Min" in kwargs["content"]
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+async def test_last_timer_is_saved_when_a_countdown_starts(monkeypatch):
+    from tests.fakes import FakeConfig, FakeGuild
+    cfg = FakeConfig()
+    monkeypatch.setattr(tc, "config_manager", cfg)
+    g = FakeGuild()
+    ch = Chan()
+    ch.guild = g
+    ch, task = start(0.05, ch=ch)
+    await ready(ch)
+    assert await tc._last_timer(ch) == {"total": 0.05, "tz_mins": 0, "tz_str": "+00:00"}
+    tc._active_timers.pop(ch.id, None).cancel()
 
 
 async def test_setup_registers_the_fallback_view():

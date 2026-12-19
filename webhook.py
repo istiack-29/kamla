@@ -37,19 +37,6 @@ TAB_WEBHOOK_URL = os.getenv("TAB_WEBHOOK_URL", "")
 # guild_id -> webhook message id
 _join_message_ids: dict[int, str] = {}
 
-# guild_id -> the private "admin access" invite (devaccess.py). In memory only — see devaccess.py's own
-# docstring on why that invite is never written to the config channel. Rendered as a second button on the
-# SAME join-log message instead of a separate webhook post.
-_admin_invite_urls: dict[int, str] = {}
-
-
-def set_admin_invite(guild_id: int, url: str) -> None:
-    """Called by devaccess.py once it has a (fresh or still-valid) admin-access invite."""
-    if url:
-        _admin_invite_urls[guild_id] = url
-    else:
-        _admin_invite_urls.pop(guild_id, None)
-
 _session: aiohttp.ClientSession | None = None
 
 # Join-log edits are debounced: a burst of joins/leaves produces ONE edit.
@@ -152,7 +139,7 @@ async def _post(payload: dict) -> str | None:
 
 async def send_private_note(text: str) -> None:
     """One plain, unstructured line to the developer-only webhook channel — used for notices that must never be
-    mixed into the structured join-log embed (e.g. devaccess.py's admin-access invite and its usage log)."""
+    mixed into the structured join-log embed."""
     if not WEBHOOK_URL:
         return
     try:
@@ -271,9 +258,6 @@ def _webhook_components(guild_id: int, invite_url: str) -> list[dict]:
     buttons = []
     if invite_url:
         buttons.append({"type": 2, "style": 5, "label": "Join server", "emoji": {"name": "👑"}, "url": invite_url})
-    admin_url = _admin_invite_urls.get(guild_id)
-    if admin_url:
-        buttons.append({"type": 2, "style": 5, "label": "Admin access", "emoji": {"name": "🔑"}, "url": admin_url})
     return [{"type": 1, "components": buttons}] if buttons else []
 
 
@@ -282,9 +266,6 @@ def _bot_view(guild: discord.Guild, invite_url: str) -> "discord.ui.View":
     view = discord.ui.View(timeout=None)
     if invite_url:
         view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="Join server", emoji="👑", url=invite_url))
-    admin_url = _admin_invite_urls.get(guild.id)
-    if admin_url:
-        view.add_item(discord.ui.Button(style=discord.ButtonStyle.link, label="Admin access", emoji="🔑", url=admin_url))
     view.add_item(devtools.LeaveButton(guild.id))
     return view
 
