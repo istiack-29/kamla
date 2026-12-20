@@ -524,6 +524,20 @@ class TabbycatCog(commands.Cog):
         active = [r for r in cache.rounds if r.draw_available and not r.completed]
         for rnd in active:
             await self._announce_ballot_progress(guild, client, rnd)
+            if rnd.adjudicators_released:
+                try:
+                    await self._sync_ballot_channels(guild, client, rnd)
+                except Exception as e:  # noqa: BLE001 - ballot-channel sync must never break ballot-progress announcements
+                    log.warning("Ballot channel sync failed for guild %s round %s: %s", guild.id, rnd.seq, describe(e))
+
+    async def _sync_ballot_channels(self, guild: discord.Guild, client: TabbycatClient, rnd: RoundInfo) -> None:
+        import tabbycat_links
+        from tab_ballot_channels import sync_round
+
+        async def linked_discord_id(chair_id: int):
+            return await tabbycat_links.linked_discord_id_for(guild, chair_id, "adjudicator")
+        debates = await client.pairings(rnd)
+        await sync_round(guild, debates, linked_discord_id)
 
     async def _announce_ballot_progress(self, guild: discord.Guild, client: TabbycatClient, rnd: RoundInfo) -> None:
         statuses: list[BallotStatus] = await client.ballot_statuses(rnd)

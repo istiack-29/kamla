@@ -53,6 +53,7 @@ class FakeChannel:
         self.overwrites = dict(overwrites or {})
         self.user_limit = user_limit
         self.position = len(guild._channels)
+        self.topic = None
         self.messages: list[FakeMessage] = []
         self.history_calls = 0
         self.members = []
@@ -90,6 +91,8 @@ class FakeChannel:
             self.overwrites = dict(kw["overwrites"])
         if "user_limit" in kw:
             self.user_limit = kw["user_limit"]
+        if "topic" in kw:
+            self.topic = kw["topic"]
         self.guild.edits += 1
 
     async def delete(self, reason=None):

@@ -200,6 +200,7 @@ class DebateInfo:
     venue: str
     teams: list[TeamSlot]
     chair: str = ""
+    chair_id: Optional[int] = None    # the chair's Tabbycat adjudicator id (for tabbycat_links.linked_discord_id_for)
     panel: list[str] = field(default_factory=list)
     trainees: list[str] = field(default_factory=list)
     bracket: Optional[float] = None
@@ -641,6 +642,12 @@ class TabbycatClient:
     def _key(url: Any) -> str:
         return urlparse(str(url or "")).path.rstrip("/")
 
+    @staticmethod
+    def _trailing_id(url: Any) -> Optional[int]:
+        """The numeric id at the end of a Tabbycat hyperlink path, e.g. '/api/v1/.../adjudicators/7' -> 7."""
+        m = re.search(r"/(\d+)/?$", TabbycatClient._key(url))
+        return int(m.group(1)) if m else None
+
     @_safe_parse
     async def tournament(self) -> dict:
         data = await self._get(self.root)
@@ -729,6 +736,7 @@ class TabbycatClient:
                 venue=names["venues"].get(self._key(d.get("venue")), "") if d.get("venue") else "",
                 teams=slots,
                 chair=names["adjs"].get(self._key(adjs.get("chair")), "") if adjs.get("chair") else "",
+                chair_id=self._trailing_id(adjs.get("chair")) if adjs.get("chair") else None,
                 panel=[names["adjs"].get(self._key(u), "") for u in adjs.get("panellists") or []],
                 trainees=[names["adjs"].get(self._key(u), "") for u in adjs.get("trainees") or []],
                 bracket=d.get("bracket"),

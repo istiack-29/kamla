@@ -221,7 +221,8 @@ async def test_pairings_sorted_and_named(server):
     d11 = debates[1]
     assert [(t.side, t.name) for t in d11.teams] == [("Gov", "Alpha"), ("Opp", "Beta")]
     assert (d11.venue, d11.chair, d11.panel, d11.trainees) == ("Room 1", "Dr Chair", ["Panel One"], ["Trainee T"])
-    assert debates[0].teams[0].name == "বাংলা দল" and debates[0].chair == ""
+    assert d11.chair_id == 1
+    assert debates[0].teams[0].name == "বাংলা দল" and debates[0].chair == "" and debates[0].chair_id is None
     await c.close()
 
 
