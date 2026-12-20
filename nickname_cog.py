@@ -80,6 +80,28 @@ def desired_nick(member) -> str | None:
     return member.nick                                       # nothing of ours to touch
 
 
+async def apply_tabbycat_name(member, base_name: str) -> str:
+    """Set member's nickname BASE (the part after any [D]/[J]/... tag) to base_name — used when linking a
+    Tabbycat account (tabbycat_links.py): base_name is '{team emoji} {Tabbycat display name}' for a debater.
+    Setting member.nick here, then immediately resyncing, means the normal tag system (desired_nick/sync_member
+    above) keeps this exact base under whatever prefix the member's current role calls for, from now on —
+    no separate code path needed to keep it in sync later. Returns the same outcomes as sync_member."""
+    reason = skip_reason(member)
+    if reason:
+        log.info("Tabbycat-linked nickname for %s not applied: %s.", member.id, reason)
+        return "skipped"
+    try:
+        await bulk.run(lambda: member.edit(nick=base_name[:MAX_NICK].rstrip(), reason="KAMLA Tabbycat link"),
+                      label="nickname")
+    except discord.Forbidden:
+        log.warning("Discord refused the Tabbycat-linked nickname for %s (403).", member.id)
+        return "skipped"
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not set Tabbycat-linked nickname for %s: %s", member.id, describe(e))
+        return "failed"
+    return await sync_member(member)   # layer the normal [D]/[J]/... prefix on top of the new base
+
+
 REASON_PERMISSION = "KAMLA lacks the Manage Nicknames permission"
 REASON_OWNER = "server owner (Discord never lets a bot change the owner's nickname)"
 REASON_HIERARCHY = "their top role is above KAMLA's role"

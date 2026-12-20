@@ -14,10 +14,11 @@ from tests.fakes import http_error, FakeGuild, FakeChannel, FakeCategory
 
 BASELINE = {
     "cogs": ["AllInCog", "GamesCog", "GuardsCog", "InviteRolesCog", "MembersCog", "NicknameCog", "PollsCog",
-             "RolesCog", "SecurityCog", "SettingsCog", "SetupCog", "TabbycatCog", "TimerCog", "TossCog"],
+             "RolesCog", "SecurityCog", "SettingsCog", "SetupCog", "TabParticipantCog", "TabbycatCog", "TimerCog",
+             "TossCog"],
     # no /rebuild, /mention or /drawadj; /draw is the only draw command
     "commands": ["break", "close", "draw", "motion", "newpoll", "nicknames", "play", "refresh", "repass", "result",
-                 "st", "tab", "toss"],
+                 "st", "t", "tab", "toss"],
     "custom_ids": ["kamla:allin:push_back", "kamla:on_join:create_now", "kamla:role:select",
                    "kamla:s:add", "kamla:s:del", "kamla:s:fmt", "kamla:s:lock",
                    "kamla:timer:again", "kamla:timer:pause", "kamla:timer:skip"],

@@ -250,3 +250,37 @@ async def test_startup_reconcile_can_be_switched_off(monkeypatch):
     cog = nc.NicknameCog(bot=types.SimpleNamespace(guilds=[g]))
     await cog.on_ready()
     assert cog._startup_task is None and m.edits == []
+
+
+# ── apply_tabbycat_name (tab_participant_cog.py's /t link) ──────────────────────
+
+async def test_apply_tabbycat_name_sets_base_then_layers_the_role_prefix():
+    g = make_guild()
+    m = make_member(g, 1, ["DEBATER"], name="old-name")
+    outcome = await nc.apply_tabbycat_name(m, "🦁 Asha Rahman")
+    assert outcome == "updated"                            # base set, then sync_member layers the [D] prefix
+    assert m.nick == "[D] 🦁 Asha Rahman"
+
+
+async def test_apply_tabbycat_name_with_no_role_yet_sets_just_the_base():
+    g = make_guild()
+    m = make_member(g, 1, [], name="old-name")              # not yet granted a tournament role
+    outcome = await nc.apply_tabbycat_name(m, "🦁 Asha Rahman")
+    assert outcome == "ok"
+    assert m.nick == "🦁 Asha Rahman"
+
+
+async def test_apply_tabbycat_name_is_skipped_when_hierarchy_blocks_it():
+    g = make_guild(bot_pos=1)
+    m = make_member(g, 1, ["DEBATER"], pos=50)               # member's role outranks KAMLA's
+    outcome = await nc.apply_tabbycat_name(m, "🦁 Asha Rahman")
+    assert outcome == "skipped"
+    assert m.edits == []
+
+
+async def test_apply_tabbycat_name_truncates_to_32_chars():
+    g = make_guild()
+    m = make_member(g, 1, ["DEBATER"], name="old")
+    outcome = await nc.apply_tabbycat_name(m, "🦁 " + "x" * 40)
+    assert outcome == "updated"
+    assert len(m.nick) <= 32 and m.nick.startswith("[D] 🦁 ")

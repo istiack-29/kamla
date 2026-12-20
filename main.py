@@ -38,6 +38,7 @@ COGS = [
     "guards",
     "security_cog",
     "tabbycat_cog",
+    "tab_participant_cog",
 ]
 
 
