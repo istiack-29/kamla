@@ -722,12 +722,14 @@ async def wipe_pre_install_channels(guild: discord.Guild) -> list[str]:
     return deleted
 
 
-async def build_server(guild, fmt, rooms, timezone, tournament_name, creator_id, progress=None) -> BuildReport:
+async def build_server(guild, fmt, rooms, timezone, tournament_name, creator_id, progress=None,
+                       management_style: str = "password") -> BuildReport:
     """Idempotent: existing matching resources are reused, so running it again (or resuming
     after a failure) reconciles instead of duplicating. Raises BuildIncomplete when something
     could not be created; everything that did succeed is kept and reused on the next run."""
     async with _marked_building(guild):
-        return await _build_server_inner(guild, fmt, rooms, timezone, tournament_name, creator_id, progress)
+        return await _build_server_inner(guild, fmt, rooms, timezone, tournament_name, creator_id, progress,
+                                         management_style)
 
 
 async def _tell(progress, text: str) -> None:
@@ -763,6 +765,7 @@ async def _build_server_inner(
     tournament_name: str,
     creator_id: int,
     progress=None,
+    management_style: str = "password",
 ) -> BuildReport:
     report = BuildReport()
     await _tell(progress, "Creating roles…")
@@ -843,16 +846,22 @@ async def _build_server_inner(
     await _progress(guild, report, "permissions")
     await enforce_thread_lock(guild, report)
 
-    # Role passwords (kamla-config, hidden) + the one VISITOR invite link (server-status). Needs Create Invite;
-    # a failure is reported, not hidden.
+    # Role passwords (kamla-config; shown in server-status to the installer) + the one VISITOR invite link
+    # (server-status). For the "Invite Links" style, a permanent per-role invite is generated instead (still
+    # alongside the passwords, which Get Role still accepts as a fallback either way). Needs Create Invite; a
+    # failure is reported, not hidden.
     async def post_role_access():
         import role_passwords
-        from links_cog import ensure_visitor_invite
+        from links_cog import ensure_visitor_invite, ensure_role_invites
         import installer as installer_mod
         await role_passwords.ensure_passwords(guild)
+        role_invite_urls = {}
+        if management_style == "invite_links":
+            role_invite_urls = await ensure_role_invites(guild)
         url = await ensure_visitor_invite(guild)
         if url:
-            await installer_mod.post_visitor_invite(guild, url)
+            await installer_mod.post_visitor_invite(guild, url, management_style=management_style,
+                                                    role_invite_urls=role_invite_urls)
     await _step(report, "role passwords and visitor invite", post_role_access)
 
     if not report.ok:

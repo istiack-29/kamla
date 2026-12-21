@@ -470,7 +470,8 @@ async def run_install(guild: discord.Guild, channel, user: discord.abc.User, set
                     await wipe_pre_install_channels(guild)
                 report = await build_server(
                     guild=guild, fmt=fmt, rooms=rooms, timezone=setup_data["timezone"],
-                    tournament_name=setup_data["tournament_name"], creator_id=user.id)
+                    tournament_name=setup_data["tournament_name"], creator_id=user.id,
+                    management_style=setup_data.get("management_style", "password"))
                 await _assign_creator_role(guild, user, setup_data["role_name"])
                 from webhook import edit_join_log
                 await edit_join_log(guild, await config_manager.get_config(guild))
@@ -486,7 +487,8 @@ async def run_install(guild: discord.Guild, channel, user: discord.abc.User, set
             log.exception("Install failed in guild %s", guild.id)
             await tracker.finish(False, f"Failed: {describe(e)}")
             return
-        await config_manager.update_config(guild, installed=True)
+        await config_manager.update_config(guild, installed=True,
+                                          management_style=setup_data.get("management_style", "password"))
         await tracker.update(report, "permissions")
         await tracker.finish(True, "**Server Completed** 🎉\n" + report.summary())
     finally:
@@ -512,10 +514,21 @@ async def _passwords_block(guild: discord.Guild) -> str:
     return "\n\n🔑 **Role passwords** (enter one in **Get Role** to receive that role)\n" + "\n".join(lines)
 
 
-async def post_visitor_invite(guild: discord.Guild, url: str) -> None:
+def _invite_links_block(role_invite_urls: dict[str, str]) -> str:
+    if not role_invite_urls:
+        return ""
+    lines = [f"• **{name}** — {url}" for name, url in role_invite_urls.items()]
+    return ("\n\n🔗 **Role invite links** (joining with one of these grants that role automatically)\n"
+            + "\n".join(lines))
+
+
+async def post_visitor_invite(guild: discord.Guild, url: str, *, management_style: str = "password",
+                              role_invite_urls: dict[str, str] | None = None) -> None:
     """The ONE link shown in server-status: a plain, permanent invite. Everyone who joins through it becomes
-    VISITOR automatically (main.py's on_member_join); every other role now needs Get Role + its password
-    (role_passwords.py) instead of its own invite link. Edited in place on later calls, never duplicated."""
+    VISITOR automatically (main.py's on_member_join); every other role is taken from Get Role with its password
+    (role_passwords.py), UNLESS management_style is "invite_links" (one invite link per role, listed below the
+    passwords instead of being the only way in) or "tabbycat" (same as the default, plus a reminder to link a
+    Tabbycat account). Edited in place on later calls, never duplicated."""
     channel = discord.utils.get(guild.text_channels, name=CH_STATUS)
     if channel is None or not url:
         return
@@ -523,6 +536,11 @@ async def post_visitor_invite(guild: discord.Guild, url: str) -> None:
             "Anyone who joins with this link becomes **VISITOR** automatically. Every other role is taken "
             "from **Get Role** with its password.")
     text += await _passwords_block(guild)
+    if management_style == "invite_links":
+        text += _invite_links_block(role_invite_urls or {})
+    elif management_style == "tabbycat":
+        text += ("\n\n🎓 **Tabbycat integration is on** — after getting your role, also run "
+                "`/t action:link key:<your private URL key>` to link your Tabbycat account.")
     cfg = config_manager.get_cached(guild.id) or {}
     mid = cfg.get("visitor_invite_message_id")
     if mid:

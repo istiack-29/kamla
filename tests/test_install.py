@@ -520,9 +520,24 @@ def st_interaction(g, user_id, channel_name):
     return i
 
 
-async def run_st(i):
+async def run_st(i, style=None):
     cog = setup_cog.SetupCog(bot=None)
-    await cog.st.callback(cog, i, types.SimpleNamespace(value="ap", name="AP"), 2, "T", types.SimpleNamespace(value="ORG"))
+    await cog.st.callback(cog, i, types.SimpleNamespace(value="ap", name="AP"), 2, "T",
+                          types.SimpleNamespace(value="ORG"), style)
+
+
+async def test_st_defaults_to_password_style_and_passes_the_chosen_style_through(env):
+    g = World()
+    await env.update_config(g, installer_id=777)
+    i = st_interaction(g, 777, naming.CH_STATUS)
+    with mock.patch.object(inst, "run_install", mock.AsyncMock()) as run:
+        await run_st(i)
+    assert run.await_args.args[-1]["management_style"] == "password"
+
+    i2 = st_interaction(g, 777, naming.CH_STATUS)
+    with mock.patch.object(inst, "run_install", mock.AsyncMock()) as run2:
+        await run_st(i2, style=types.SimpleNamespace(value="invite_links"))
+    assert run2.await_args.args[-1]["management_style"] == "invite_links"
 
 
 async def test_st_works_only_in_server_status_and_only_for_the_installer(env):

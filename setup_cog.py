@@ -62,6 +62,12 @@ def _repass_choices() -> list[app_commands.Choice[str]]:
 
 REPASS_CHOICES = _repass_choices()
 
+STYLE_CHOICES = [
+    app_commands.Choice(name="Role Password (Get Role + a password — the default)", value="password"),
+    app_commands.Choice(name="Invite Links (one link per role, posted in server-status)", value="invite_links"),
+    app_commands.Choice(name="Tabbycat Integration (role password + link your Tabbycat account)", value="tabbycat"),
+]
+
 
 class SetupCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -73,8 +79,9 @@ class SetupCog(commands.Cog):
         room="Number of debate rooms (1–1000)",
         tournamentname="Full name of the tournament",
         as_role="Your role in this tournament",
+        style="How people get their tournament role — defaults to Role Password",
     )
-    @app_commands.choices(format=FORMAT_CHOICES, as_role=ROLE_CHOICES)
+    @app_commands.choices(format=FORMAT_CHOICES, as_role=ROLE_CHOICES, style=STYLE_CHOICES)
     @app_commands.rename(as_role="as")
     async def st(
         self,
@@ -83,6 +90,7 @@ class SetupCog(commands.Cog):
         room: app_commands.Range[int, 1, 1000],
         tournamentname: str,
         as_role: app_commands.Choice[str],
+        style: app_commands.Choice[str] | None = None,
     ):
         """Works ONLY in 📊︱server-status and ONLY for the person who installed KAMLA."""
         import installer
@@ -102,6 +110,7 @@ class SetupCog(commands.Cog):
         await installer.run_install(interaction.guild, interaction.channel, interaction.user, {
             "format": format.value, "rooms": room, "timezone": "+06:00",
             "tournament_name": tournamentname, "role_name": as_role.value,
+            "management_style": (style.value if style else "password"),
         })
 
     @app_commands.command(name="repass", description="Regenerate a role's Get Role password (installer or server owner only).")
