@@ -18,7 +18,7 @@ BASELINE = {
              "TossCog"],
     # no /rebuild, /mention or /drawadj; /draw is the only draw command
     "commands": ["break", "close", "draw", "motion", "newpoll", "nicknames", "play", "refresh", "repass", "result",
-                 "st", "t", "tab", "toss"],
+                 "st", "t", "tab", "toss", "whoami"],
     "custom_ids": ["kamla:allin:push_back", "kamla:ballot:submit", "kamla:feedback:submit",
                    "kamla:on_join:create_now", "kamla:role:select",
                    "kamla:s:add", "kamla:s:del", "kamla:s:fmt", "kamla:s:lock",

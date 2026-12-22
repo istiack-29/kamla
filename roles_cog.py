@@ -12,6 +12,7 @@ import discord
 from discord.ext import commands
 
 from config import assign_kamla_role, get_member_kamla_role, kamla_role
+from tabbycat_client import TabbycatError, TabbycatParticipantClient
 
 log = logging.getLogger("kamla.roles")
 
@@ -107,14 +108,25 @@ async def _assign_role(interaction: discord.Interaction, role_name: str) -> None
 
 
 class PasswordModal(discord.ui.Modal):
-    """'Confirm password for role X' — shown right after the member picks a role from the menu."""
+    """'Confirm password for role X' — shown right after the member picks a role from the menu. When the
+    server's /st management style is "tabbycat", two more fields are added (with_tabbycat=True) so the role and
+    the Tabbycat account link happen together, in one step — see tabbycat_links.py / nickname_cog.py."""
 
     password = discord.ui.TextInput(label="Password", placeholder="6-digit code (or the ORG/CAP/TABBY/EQUITY word)",
                                     max_length=64, required=True)
 
-    def __init__(self, role_name: str, label: str):
+    def __init__(self, role_name: str, label: str, *, with_tabbycat: bool = False):
         super().__init__(title=f"Confirm password for {label}", custom_id=f"{MODAL_ID_PREFIX}{role_name}")
         self.role_name = role_name
+        self.with_tabbycat = with_tabbycat
+        self.tab_key = None
+        self.tab_passcode = None
+        if with_tabbycat:
+            self.tab_key = discord.ui.TextInput(label="Tabbycat private URL key", max_length=100, required=True)
+            self.tab_passcode = discord.ui.TextInput(label="Tabbycat passcode (if your tournament uses one)",
+                                                      max_length=100, required=False)
+            self.add_item(self.tab_key)
+            self.add_item(self.tab_passcode)
 
     async def on_submit(self, interaction: discord.Interaction):
         import role_passwords
@@ -126,12 +138,57 @@ class PasswordModal(discord.ui.Modal):
         if not ok:
             await _respond(interaction, "❌ That password is not correct for this role.", followup=False)
             return
+
+        identity = None
+        if self.with_tabbycat:
+            identity = await self._verify_tabbycat(interaction, guild)
+            if identity is None:
+                return   # _verify_tabbycat already answered the interaction with the specific error
+
         try:
             await interaction.response.defer(ephemeral=True)
         except discord.NotFound:
             log.info("Role interaction expired before it could be deferred.")
             return
         await _assign_role(interaction, self.role_name)
+
+        if identity is not None:
+            import tabbycat_links
+            await tabbycat_links.set_link(guild, interaction.user.id, self.tab_key.value.strip(),
+                                         (self.tab_passcode.value or "").strip(), identity)
+            if identity.kind == "speaker":
+                import nickname_cog
+                member = guild.get_member(interaction.user.id)
+                if member is not None:
+                    await nickname_cog.apply_tabbycat_name(member, f"{identity.team_emoji} {identity.name}".strip())
+            team_bit = f" (team **{identity.team_name}**)" if identity.team_name else ""
+            await _respond(interaction, f"🎓 Also linked to Tabbycat as **{identity.name}**{team_bit}.", followup=True)
+
+    async def _verify_tabbycat(self, interaction: discord.Interaction, guild: discord.Guild):
+        """Checks the given key/passcode against the guild's Tabbycat connection. Returns the resolved identity
+        on success, or None after already answering the interaction with why it failed."""
+        import tabbycat_links
+        conn = await tabbycat_links.get_tab_connection(guild)
+        if not conn:
+            await _respond(interaction, "❌ This server isn't connected to Tabbycat yet — ask an organiser to "
+                                       "run `/tab` first.", followup=False)
+            return None
+        key = (self.tab_key.value or "").strip()
+        if not key:
+            await _respond(interaction, "❌ A Tabbycat private URL key is required for this server.", followup=False)
+            return None
+        client = TabbycatParticipantClient(conn["url"], conn["slug"], key, (self.tab_passcode.value or "").strip())
+        try:
+            return await client.identify()
+        except TabbycatError as exc:
+            await _respond(interaction, f"❌ Could not verify your Tabbycat key: {exc.message}", followup=False)
+            return None
+        except Exception as e:  # noqa: BLE001
+            log.exception("Unexpected error verifying a Tabbycat key during Get Role")
+            await _respond(interaction, f"❌ Could not verify your Tabbycat key ({type(e).__name__}).", followup=False)
+            return None
+        finally:
+            await client.close()
 
 
 class RoleSelect(discord.ui.Select):
@@ -146,7 +203,11 @@ class RoleSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction):
         name, label = self.values[0], next(l for n, _e, l, _d in ROLE_INFO if n == self.values[0])
-        await interaction.response.send_modal(PasswordModal(name, label))
+        from config import config_manager
+        cfg = config_manager.get_cached(interaction.guild.id) if interaction.guild else None
+        style = (cfg or {}).get("management_style", "password")
+        modal = PasswordModal(name, label, with_tabbycat=(style == "tabbycat"))
+        await interaction.response.send_modal(modal)
 
 
 class RoleSelectView(discord.ui.View):

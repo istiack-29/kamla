@@ -50,7 +50,7 @@ async def env(monkeypatch):
 
 
 def guild():
-    g = types.SimpleNamespace(id=1, _members={}, owner_id=9999)
+    g = types.SimpleNamespace(id=1, owner_id=9999, _members={})
     g.me = types.SimpleNamespace(id=1, guild_permissions=types.SimpleNamespace(administrator=True, manage_nicknames=True),
                                  top_role=types.SimpleNamespace(position=99, id=1))
     g.get_member = lambda uid: g._members.get(uid)
@@ -75,9 +75,14 @@ def choice(value):
     return types.SimpleNamespace(value=value)
 
 
-async def call_t(i, action, key=None, passcode=None):
+async def call_relink(i, key=None, passcode=None):
     cog = cog_mod.TabParticipantCog(bot=None)
-    await cog.t.callback(cog, i, choice(action), key, passcode)
+    await cog.t.callback(cog, i, choice("relink"), key, passcode)
+
+
+async def call_whoami(i):
+    cog = cog_mod.TabParticipantCog(bot=None)
+    await cog.whoami.callback(cog, i)
 
 
 def last_text(i):
@@ -85,33 +90,33 @@ def last_text(i):
     return (call.args[0] if call.args else call.kwargs.get("content", "")) or ""
 
 
-async def test_link_without_a_key_asks_for_one(env):
+async def test_relink_without_a_key_asks_for_one(env):
     g = guild()
     m = member(g)
     g._members[m.id] = m
     i = interaction(m, g)
-    await call_t(i, "link")
+    await call_relink(i)
     assert "key" in last_text(i).lower()
 
 
-async def test_link_without_a_tabbycat_connection(monkeypatch, env):
+async def test_relink_without_a_tabbycat_connection(monkeypatch, env):
     monkeypatch.setattr(tabbycat_links, "config_manager", FakeConfig())   # fresh, no tabbycat connection saved
     g = guild()
     m = member(g)
     g._members[m.id] = m
     i = interaction(m, g)
-    await call_t(i, "link", key="spkkey")
+    await call_relink(i, key="spkkey")
     assert "ask an organiser" in last_text(i)
 
 
-async def test_link_a_speaker_sets_nickname_and_saves_link(env):
+async def test_relink_a_speaker_sets_nickname_and_saves_link(env):
     g = guild()
     m = member(g)
     g._members[m.id] = m
     i = interaction(m, g)
     edited = mock.AsyncMock()
     m.edit = edited
-    await call_t(i, "link", key="spkkey")
+    await call_relink(i, key="spkkey")
     assert "Asha Rahman" in last_text(i) and "Alpha" in last_text(i)
     link = await tabbycat_links.get_link(g, m.id)
     assert link["kind"] == "speaker" and link["team_emoji"] == "🦁"
@@ -119,59 +124,41 @@ async def test_link_a_speaker_sets_nickname_and_saves_link(env):
     assert edited.await_args.kwargs["nick"] == "🦁 Asha Rahman"
 
 
-async def test_link_an_adjudicator_does_not_touch_nickname(env):
+async def test_relink_an_adjudicator_does_not_touch_nickname(env):
     g = guild()
     m = member(g)
     g._members[m.id] = m
     i = interaction(m, g)
     m.edit = mock.AsyncMock()
-    await call_t(i, "link", key="adjkey")
+    await call_relink(i, key="adjkey")
     assert "Dr Chair" in last_text(i)
     link = await tabbycat_links.get_link(g, m.id)
     assert link["kind"] == "adjudicator"
     m.edit.assert_not_awaited()
 
 
-async def test_link_rejects_a_bad_key(env):
+async def test_relink_rejects_a_bad_key(env):
     g = guild()
     m = member(g)
     g._members[m.id] = m
     i = interaction(m, g)
-    await call_t(i, "link", key="totally-wrong")
+    await call_relink(i, key="totally-wrong")
     assert "Could not verify" in last_text(i)
     assert await tabbycat_links.get_link(g, m.id) is None
 
 
-async def test_whoami_before_and_after_linking(env):
+async def test_whoami_before_and_after_relinking(env):
     g = guild()
     m = member(g)
     g._members[m.id] = m
     i1 = interaction(m, g)
-    await call_t(i1, "whoami")
+    await call_whoami(i1)
     assert "haven't linked" in last_text(i1)
 
     i2 = interaction(m, g)
     m.edit = mock.AsyncMock()
-    await call_t(i2, "link", key="spkkey")
+    await call_relink(i2, key="spkkey")
 
     i3 = interaction(m, g)
-    await call_t(i3, "whoami")
+    await call_whoami(i3)
     assert "Asha Rahman" in last_text(i3)
-
-
-async def test_unlink(env):
-    g = guild()
-    m = member(g)
-    g._members[m.id] = m
-    i1 = interaction(m, g)
-    await call_t(i1, "unlink")
-    assert "don't have" in last_text(i1)
-
-    i2 = interaction(m, g)
-    m.edit = mock.AsyncMock()
-    await call_t(i2, "link", key="adjkey")
-
-    i3 = interaction(m, g)
-    await call_t(i3, "unlink")
-    assert "removed" in last_text(i3)
-    assert await tabbycat_links.get_link(g, m.id) is None
