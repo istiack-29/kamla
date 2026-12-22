@@ -847,21 +847,18 @@ async def _build_server_inner(
     await enforce_thread_lock(guild, report)
 
     # Role passwords (kamla-config; shown in server-status to the installer) + the one VISITOR invite link
-    # (server-status). For the "Invite Links" style, a permanent per-role invite is generated instead (still
-    # alongside the passwords, which Get Role still accepts as a fallback either way). Needs Create Invite; a
-    # failure is reported, not hidden.
+    # (server-status) — the only two /st management styles are Role Password and Tabbycat Integration, both of
+    # which use Get Role + a password; no other invite is ever created for a tournament role (see
+    # guards.py/invite_guard.py's revoke-on-sight policy for any invite besides this one). Needs Create Invite;
+    # a failure is reported, not hidden.
     async def post_role_access():
         import role_passwords
-        from links_cog import ensure_visitor_invite, ensure_role_invites
+        from links_cog import ensure_visitor_invite
         import installer as installer_mod
         await role_passwords.ensure_passwords(guild)
-        role_invite_urls = {}
-        if management_style == "invite_links":
-            role_invite_urls = await ensure_role_invites(guild)
         url = await ensure_visitor_invite(guild)
         if url:
-            await installer_mod.post_visitor_invite(guild, url, management_style=management_style,
-                                                    role_invite_urls=role_invite_urls)
+            await installer_mod.post_visitor_invite(guild, url, management_style=management_style)
     await _step(report, "role passwords and visitor invite", post_role_access)
 
     if not report.ok:

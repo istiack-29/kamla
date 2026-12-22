@@ -19,7 +19,7 @@ import discord
 from discord.ext import commands
 
 from config import config_manager, thread_locked, THREAD_DENY
-from naming import READ_ONLY_CHANNELS
+from naming import READ_ONLY_CHANNELS, CH_STATUS
 from ratelimit import bulk, notify, describe
 
 log = logging.getLogger("kamla.guards")
@@ -78,6 +78,37 @@ class GuardsCog(commands.Cog):
         if not await notify.best_effort(lambda: thread.delete(reason="KAMLA: threads are not allowed"),
                                         label="thread-delete"):
             log.warning("Could not delete thread %s in guild %s (Manage Threads missing?).", thread.id, thread.guild.id)
+
+    # ── invites: only the one VISITOR link may ever exist ───────────────────────────────────────────────────
+    @commands.Cog.listener()
+    async def on_invite_create(self, invite: discord.Invite):
+        """/st has exactly two management styles (Role Password, Tabbycat Integration) and both hand out every
+        tournament role through Get Role + a password — never through an invite. The one exception is the
+        single permanent VISITOR link KAMLA itself posts in server-status (links_cog.ensure_visitor_invite).
+        Any other invite — whoever made it, installer or server owner included, and whether or not it actually
+        carries a role grant — is revoked on sight and reported, so there is never a second, uncontrolled way
+        into the server."""
+        guild = invite.guild
+        if guild is None or not await guild_is_installed(guild):
+            return
+        cfg = await config_manager.get_config(guild)
+        allowed_codes = {(cfg.get("visitor_invite") or {}).get("code"), (cfg.get("kamla_invite") or {}).get("code")}
+        if invite.code in allowed_codes:
+            return
+        ok = await notify.best_effort(lambda: invite.delete(reason="KAMLA: only the VISITOR invite may exist"),
+                                      label="revoke-stray-invite")
+        status = discord.utils.get(guild.text_channels, name=CH_STATUS)
+        if status is None:
+            return
+        who = invite.inviter.mention if invite.inviter else "someone"
+        if ok:
+            text = (f"⛔ **Invite revoked** — {who} created an invite (`{invite.code}`), but this server only "
+                    "ever allows the single VISITOR invite above. Every tournament role is taken from **Get "
+                    "Role** with its password, never from an invite link.")
+        else:
+            text = (f"⚠️ {who} created an extra invite (`{invite.code}`) and KAMLA could not revoke it — check "
+                    "that KAMLA still has **Manage Server** / **Create Invite** permissions, then remove it by hand.")
+        await notify.best_effort(lambda: status.send(text), label="invite-revoke-report")
 
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel):

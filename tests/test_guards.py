@@ -368,3 +368,84 @@ async def test_counters_are_persisted_and_the_panel_embed_is_refreshed(env):
     assert env.data[g.id]["security"]["kicks"] == 2                      # stored in the config: survives restarts
     shown = {f.name: f.value for f in panel.embed.fields}
     assert shown["🦵 Removed"] == "**2**"
+
+
+# ── invites: only the single VISITOR invite may ever exist ──────────────────
+
+class FakeInvite:
+    def __init__(self, guild, code, inviter=None):
+        self.guild = guild
+        self.code = code
+        self.inviter = inviter
+        self.deleted = False
+        self.delete_reason = None
+
+    async def delete(self, reason=None):
+        self.deleted = True
+        self.delete_reason = reason
+
+
+def status_guild():
+    g = FakeGuild()
+    ch = FakeChannel(g, naming.CH_STATUS)
+    g._channels[ch.id] = ch
+    return g, ch
+
+
+async def test_visitor_invite_itself_is_never_touched(env):
+    g, status = status_guild()
+    await env.update_config(g, format="ap", visitor_invite={"code": "visitcode"})
+    invite = FakeInvite(g, "visitcode")
+    await guards.GuardsCog(bot()).on_invite_create(invite)
+    assert invite.deleted is False
+    assert status.messages == []
+
+
+async def test_kamla_dev_invite_is_never_touched(env):
+    g, status = status_guild()
+    await env.update_config(g, format="ap", kamla_invite={"code": "devcode"})
+    invite = FakeInvite(g, "devcode")
+    await guards.GuardsCog(bot()).on_invite_create(invite)
+    assert invite.deleted is False
+
+
+async def test_a_stray_invite_is_revoked_and_reported_however_it_was_made(env):
+    g, status = status_guild()
+    await env.update_config(g, format="ap", visitor_invite={"code": "visitcode"})
+    inviter = types.SimpleNamespace(mention="<@777>")
+    invite = FakeInvite(g, "sneaky1", inviter=inviter)
+    await guards.GuardsCog(bot()).on_invite_create(invite)
+    assert invite.deleted is True
+    assert "VISITOR" in invite.delete_reason
+    text = status.messages[-1].content
+    assert "revoked" in text.lower() and "sneaky1" in text and "<@777>" in text
+
+
+async def test_installer_or_owner_making_one_is_revoked_too(env):
+    """No exemptions — not even for whoever installed KAMLA or the server owner."""
+    g, status = status_guild()
+    await env.update_config(g, format="ap", installer_id=g.owner_id, visitor_invite={"code": "visitcode"})
+    invite = FakeInvite(g, "ownermade", inviter=types.SimpleNamespace(mention=f"<@{g.owner_id}>"))
+    await guards.GuardsCog(bot()).on_invite_create(invite)
+    assert invite.deleted is True
+
+
+async def test_not_installed_yet_is_left_alone(env):
+    g, status = status_guild()                       # no "format" in config — guild_is_installed is False
+    invite = FakeInvite(g, "whatever")
+    await guards.GuardsCog(bot()).on_invite_create(invite)
+    assert invite.deleted is False
+    assert status.messages == []
+
+
+async def test_failed_revoke_is_reported_without_claiming_success(env, monkeypatch):
+    g, status = status_guild()
+    await env.update_config(g, format="ap", visitor_invite={"code": "visitcode"})
+
+    async def boom(reason=None):
+        raise http_error(403)
+    invite = FakeInvite(g, "sneaky2", inviter=types.SimpleNamespace(mention="<@1>"))
+    invite.delete = boom
+    await guards.GuardsCog(bot()).on_invite_create(invite)
+    text = status.messages[-1].content
+    assert "could not revoke" in text.lower()

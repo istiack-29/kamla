@@ -514,21 +514,13 @@ async def _passwords_block(guild: discord.Guild) -> str:
     return "\n\n🔑 **Role passwords** (enter one in **Get Role** to receive that role)\n" + "\n".join(lines)
 
 
-def _invite_links_block(role_invite_urls: dict[str, str]) -> str:
-    if not role_invite_urls:
-        return ""
-    lines = [f"• **{name}** — {url}" for name, url in role_invite_urls.items()]
-    return ("\n\n🔗 **Role invite links** (joining with one of these grants that role automatically)\n"
-            + "\n".join(lines))
-
-
-async def post_visitor_invite(guild: discord.Guild, url: str, *, management_style: str = "password",
-                              role_invite_urls: dict[str, str] | None = None) -> None:
+async def post_visitor_invite(guild: discord.Guild, url: str, *, management_style: str = "password") -> None:
     """The ONE link shown in server-status: a plain, permanent invite. Everyone who joins through it becomes
     VISITOR automatically (main.py's on_member_join); every other role is taken from Get Role with its password
-    (role_passwords.py), UNLESS management_style is "invite_links" (one invite link per role, listed below the
-    passwords instead of being the only way in) or "tabbycat" (same as the default, plus a reminder to link a
-    Tabbycat account). Edited in place on later calls, never duplicated."""
+    (role_passwords.py). management_style "tabbycat" additionally shows a reminder that Get Role will also ask
+    for a Tabbycat private URL key. No other invite is ever meant to exist for this server — any invite besides
+    this one is revoked on sight (see guards.py's on_invite_create). Edited in place on later calls, never
+    duplicated."""
     channel = discord.utils.get(guild.text_channels, name=CH_STATUS)
     if channel is None or not url:
         return
@@ -536,11 +528,9 @@ async def post_visitor_invite(guild: discord.Guild, url: str, *, management_styl
             "Anyone who joins with this link becomes **VISITOR** automatically. Every other role is taken "
             "from **Get Role** with its password.")
     text += await _passwords_block(guild)
-    if management_style == "invite_links":
-        text += _invite_links_block(role_invite_urls or {})
-    elif management_style == "tabbycat":
-        text += ("\n\n🎓 **Tabbycat integration is on** — after getting your role, also run "
-                "`/t action:link key:<your private URL key>` to link your Tabbycat account.")
+    if management_style == "tabbycat":
+        text += ("\n\n🎓 **Tabbycat integration is on** — Get Role will also ask for your Tabbycat private URL "
+                "key, so your role and your Tabbycat link are set up together.")
     cfg = config_manager.get_cached(guild.id) or {}
     mid = cfg.get("visitor_invite_message_id")
     if mid:

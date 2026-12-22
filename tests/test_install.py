@@ -536,8 +536,8 @@ async def test_st_defaults_to_password_style_and_passes_the_chosen_style_through
 
     i2 = st_interaction(g, 777, naming.CH_STATUS)
     with mock.patch.object(inst, "run_install", mock.AsyncMock()) as run2:
-        await run_st(i2, style=types.SimpleNamespace(value="invite_links"))
-    assert run2.await_args.args[-1]["management_style"] == "invite_links"
+        await run_st(i2, style=types.SimpleNamespace(value="tabbycat"))
+    assert run2.await_args.args[-1]["management_style"] == "tabbycat"
 
 
 async def test_st_works_only_in_server_status_and_only_for_the_installer(env):

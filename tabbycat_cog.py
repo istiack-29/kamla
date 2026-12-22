@@ -1018,4 +1018,7 @@ class TabbycatCog(commands.Cog):
 
 
 async def setup(bot: commands.Bot):
+    from tab_panel_channels import SubmitBallotView, SubmitFeedbackView
+    bot.add_view(SubmitBallotView())
+    bot.add_view(SubmitFeedbackView())
     await bot.add_cog(TabbycatCog(bot))

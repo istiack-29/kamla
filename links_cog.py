@@ -89,47 +89,4 @@ async def ensure_visitor_invite(guild: discord.Guild) -> str:
         return ""
 
 
-async def ensure_role_invites(guild: discord.Guild) -> dict[str, str]:
-    """For the "Invite Links" /st management style: one permanent invite per password-gated tournament role
-    (role_passwords.PASSWORD_ROLE_NAMES — everything except KAMLA's own role and VISITOR, which already has its
-    own invite above), posted in server-status instead of passwords. Reuses role_ids when Discord grants it
-    (create_invite's native=True); otherwise registers the invite in cfg["invite_roles"] for
-    invite_roles_cog.py's join-matching fallback to grant the role itself, and primes that cog's tracking for
-    this guild so the very next join is already covered. Returns {role name: invite url}; idempotent — a role
-    that already has a live invite keeps it.
-    """
-    import role_passwords
-    channel = discord.utils.get(guild.text_channels, name=CH_STATUS)
-    if channel is None:
-        return {}
-    cfg = await config_manager.get_config(guild)
-    mapping: dict = dict(cfg.get("invite_roles") or {})
-    try:
-        live_codes = {i.code for i in await guild.invites()}
-    except discord.HTTPException:
-        live_codes = None
-    urls: dict[str, str] = {}
-    changed = False
-    # an existing entry for this role, still live, is kept as-is
-    by_role = {entry.get("roles", [None])[0]: code for code, entry in mapping.items() if entry.get("roles")}
-    for name in role_passwords.PASSWORD_ROLE_NAMES:
-        existing_code = by_role.get(name)
-        if existing_code and (live_codes is None or existing_code in live_codes):
-            urls[name] = f"https://discord.gg/{existing_code}"
-            continue
-        role = discord.utils.get(guild.roles, name=name)
-        if role is None:
-            continue
-        made = await create_invite(channel, role, name)
-        mapping[made["code"]] = {"key": name, "roles": [name], "native": made["native"]}
-        urls[name] = made["url"]
-        changed = True
-    if changed:
-        await config_manager.update_config(guild, invite_roles=mapping)
-        try:
-            from invite_roles_cog import _snapshot, _tracked
-            await _snapshot(guild)
-            _tracked.add(guild.id)
-        except Exception as e:  # noqa: BLE001 - the invites themselves were still created and saved
-            log.warning("Could not prime invite tracking for guild %s: %s", guild.id, describe(e))
-    return urls
+

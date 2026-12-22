@@ -64,7 +64,6 @@ REPASS_CHOICES = _repass_choices()
 
 STYLE_CHOICES = [
     app_commands.Choice(name="Role Password (Get Role + a password — the default)", value="password"),
-    app_commands.Choice(name="Invite Links (one link per role, posted in server-status)", value="invite_links"),
     app_commands.Choice(name="Tabbycat Integration (role password + link your Tabbycat account)", value="tabbycat"),
 ]
 
